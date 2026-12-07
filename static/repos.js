@@ -112,7 +112,7 @@ function renderRepos() {
     const enabled = Number(repo.enabled) === 1;
     const provider = repo.provider === 'github' ? 'github' : 'svn';
     const providerTag = provider === 'github'
-      ? '<span class="repo-tag">GitHub</span>'
+      ? '<span class="repo-tag">Git</span>'
       : '<span class="repo-tag">SVN</span>';
     const location = provider === 'github'
       ? (repo.branch ? `分支：${esc(repo.branch)}` : '自动识别分支')

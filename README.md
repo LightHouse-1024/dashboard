@@ -266,15 +266,16 @@ python collector.py --reset-lines
 
 ### 6.9 GitHub 仓库统计
 
-在仓库配置里把类型选为 GitHub，填写 Git clone 地址即可：
+在仓库配置里把类型选为 Git / GitHub，填写 Git clone 地址或本地仓库路径即可：
 
-- 地址支持 `https://github.com/owner/repo.git` 或 `git@github.com:owner/repo.git`
+- 远程地址支持 `https://github.com/owner/repo.git` 或 `git@github.com:owner/repo.git`
+- 也可以直接填写本机 Git 仓库路径，例如 `C:/work/my-repo`，会直接读取本地仓库，不再复制一份 clone
 - 默认分支可留空，自动读取仓库 HEAD 分支
-- 首次采集会在 `data/git/<仓库ID>.git` 执行 bare clone，之后用 `git fetch` 增量更新
+- 远程仓库首次采集会在 `data/git/<仓库ID>.git` 执行 bare clone，之后用 `git fetch` 增量更新
 - 使用 `git log --numstat` 统计提交、作者、文件、增删行，排除 merge 提交
 - 提交明细的版本列显示短 SHA，而不是 SVN 的 `r123`
-- GitHub 仓库不适用 SVN 属性页面
-- 当前只支持公开仓库；私有仓库 Token 在后续版本支持
+- Git 仓库不适用 SVN 属性页面
+- 当前只支持公开远程仓库；私有仓库 Token 在后续版本支持
 
 ---
 

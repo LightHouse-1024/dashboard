@@ -841,9 +841,27 @@ class GitClient:
         path.parent.mkdir(parents=True, exist_ok=True)
         self._run(["clone", "--bare", "--no-tags", url, str(path)])
 
+    def existing_repo_path(self, url: str) -> Path | None:
+        """本地 Git 仓库直接读取，避免重复 clone 一份。"""
+        if "://" in url or url.startswith("git@"):
+            return None
+        path = Path(url).expanduser()
+        if path.exists() and ((path / ".git").exists() or (path / "HEAD").exists()):
+            return path
+        return None
+
     def resolve_branch(self, path: Path, branch: str | None = None) -> str:
         if branch:
             return branch
+        try:
+            out = self._run(
+                ["-C", str(path), "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]
+            )
+            branch_name = out.decode("utf-8", "ignore").strip()
+            if branch_name:
+                return branch_name
+        except GitError:
+            pass
         out = self._run(["-C", str(path), "symbolic-ref", "--short", "HEAD"])
         return out.decode("utf-8", "ignore").strip() or "main"
 
@@ -1019,9 +1037,14 @@ class Collector:
     def _collect_github_repo(self, repo: dict) -> None:
         repo_id = int(repo["id"])
         name = repo["name"]
-        git_dir = self.git_root / f"{repo_id}.git"
-        self._update(message=f"同步 GitHub 仓库 {name}")
-        self.git.ensure_repo(repo["url"], git_dir)
+        local_path = self.git.existing_repo_path(repo["url"])
+        if local_path:
+            git_dir = local_path
+            self._update(message=f"同步本地 Git 仓库 {name}")
+        else:
+            git_dir = self.git_root / f"{repo_id}.git"
+            self._update(message=f"同步 GitHub 仓库 {name}")
+            self.git.ensure_repo(repo["url"], git_dir)
         branch = self.git.resolve_branch(git_dir, repo.get("branch"))
         head_sha = self.git.head_sha(git_dir, branch)
         last_sha = repo.get("last_external_id")
