@@ -22,6 +22,7 @@
 - 只读的「仓库属性」页面：查看各仓库/目录的 `svn:ignore`、`svn:global-ignores` 等属性，支持搜索和复制
 - 前端「仓库配置」页面：新增、编辑、测试连接、停用仓库，停用后可选择清理历史数据
 - GitHub 风格「提交活跃度」热力图：按年切换，颜色深浅表示每天提交数
+- 支持 SVN 与 GitHub 仓库混合统计：GitHub 使用本地 bare clone + `git log` 采集，默认分支、公开仓库
 
 ---
 
@@ -51,7 +52,8 @@ svn-dashboard/
 |---|---|
 | Python | 3.10 及以上（当前使用 3.13） |
 | SVN 客户端 | 需要 `svn` 命令可用（SlikSVN / TortoiseSVN 命令行组件） |
-| 网络 | 能访问 SVN 服务器（HTTP/HTTPS 或 svn://） |
+| Git（可选） | 统计 GitHub 仓库时需要 `git` 命令可用 |
+| 网络 | 能访问 SVN / GitHub 服务器 |
 | 浏览器 | Chrome / Edge 等现代浏览器 |
 | Docker（可选） | 仅使用 Docker 部署时需要 |
 
@@ -60,6 +62,7 @@ svn-dashboard/
 ```powershell
 python --version
 svn --version --quiet
+git --version
 ```
 
 ---
@@ -131,6 +134,8 @@ python collector.py --reset-lines
 | `svn.binary` | svn 可执行文件 | `svn` |
 | `svn.username` / `svn.password` | SVN 账号，留空使用本机缓存凭据 | 空 |
 | `svn.timeout_seconds` | 单次 svn 命令超时 | 600 |
+| `git.binary` | git 可执行文件 | `git` |
+| `git.timeout_seconds` | GitHub clone / fetch 超时 | 1800 |
 | `collect.interval_minutes` | 增量采集间隔（分钟） | 60 |
 | `collect.metadata` | 是否采集提交元数据 | true |
 | `collect.line_stats.enabled` | 是否统计增删行 | true |
@@ -144,7 +149,7 @@ python collector.py --reset-lines
 | `web.port` | 页面端口 | 8090 |
 | `web.page_size` | 提交明细分页大小 | 20 |
 | `web.properties_cache_minutes` | 仓库属性页面缓存时间（分钟） | 60 |
-| `repos` | 仓库列表：`name` + `url`，可选 `working_copy`（本机工作副本路径，属性页面优先本地读取） | 按配置 |
+| `repos` | 仓库列表：`name` + `url`，`provider`（svn/github），GitHub 可选 `branch`；SVN 可选 `working_copy` | 按配置 |
 
 修改 `config.yml` 后需要重启服务。采集进度保存在数据库里，重启不会丢失。
 
@@ -239,10 +244,10 @@ python collector.py --reset-lines
 
 点击看板右上角「仓库配置」进入：
 
-- 新增仓库：名称、仓库 URL、可选工作副本路径、是否启用
-- 支持「测试连接」，直接读取服务器最新版本号
-- 编辑仓库名称、URL、工作副本、启用状态
-- 仓库已有统计数据时不能直接修改 URL，需要新建仓库或先清理数据
+- 新增仓库：名称、类型（SVN / GitHub）、仓库地址、默认分支（GitHub）、可选工作副本路径（SVN）、是否启用
+- 支持「测试连接」，SVN 读取最新版本号，GitHub 读取默认分支和最新提交
+- 编辑仓库名称、类型、地址、分支、工作副本、启用状态
+- 仓库已有统计数据时不能直接修改地址、类型或分支，需要新建仓库或先清理数据
 - 停用仓库：停止采集，历史统计保留，看板仍可查询
 - 清理数据：仅停用后提供，会删除该仓库全部提交与行数统计，不可恢复
 - 保存后会触发一次采集
@@ -258,6 +263,18 @@ python collector.py --reset-lines
 - 跟随仓库、作者、分支、目录筛选
 - 按整年统计，不受上方月份和时间范围影响
 - 右上角显示该年总提交数；右侧展示活跃天数、日均提交、单日最高、最长连续提交
+
+### 6.9 GitHub 仓库统计
+
+在仓库配置里把类型选为 GitHub，填写 Git clone 地址即可：
+
+- 地址支持 `https://github.com/owner/repo.git` 或 `git@github.com:owner/repo.git`
+- 默认分支可留空，自动读取仓库 HEAD 分支
+- 首次采集会在 `data/git/<仓库ID>.git` 执行 bare clone，之后用 `git fetch` 增量更新
+- 使用 `git log --numstat` 统计提交、作者、文件、增删行，排除 merge 提交
+- 提交明细的版本列显示短 SHA，而不是 SVN 的 `r123`
+- GitHub 仓库不适用 SVN 属性页面
+- 当前只支持公开仓库；私有仓库 Token 在后续版本支持
 
 ---
 
@@ -450,6 +467,8 @@ svn propset svn:ignore "data`n__pycache__" svn-dashboard
 - 忽略规则来自各仓库的 `svn:ignore` / `svn:global-ignores` 加 `config.yml` 兜底规则；修改属性后需等待缓存过期或执行 `--refresh-ignores`
 - 单个提交涉及多个模块/分支时，目录与分支归属取变更路径中的多数项
 - 首次全量回填耗时依赖 SVN 服务器性能，期间看板可正常使用，行数会逐步增长
+- GitHub 仓库当前只统计公开仓库、默认分支，排除 merge 提交；作者名未与 SVN 账号合并
+- GitHub 首次 clone 需要 Git 和额外磁盘空间，大仓库会比较慢
 - 无用户认证，默认面向内网
 - Flask 开发服务器并发能力有限，正式多人使用建议按第 9 节工程化改造
 

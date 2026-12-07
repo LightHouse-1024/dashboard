@@ -682,7 +682,8 @@ a.ghost-btn { text-decoration: none; display: inline-flex; align-items: center; 
   gap: 14px 18px;
 }
 .form-field { display: flex; flex-direction: column; gap: 6px; color: var(--muted); font-size: 13px; }
-.form-field input[type="text"] {
+.form-field input[type="text"],
+.form-field select {
   border: 1px solid var(--line);
   border-radius: 9px;
   padding: 8px 11px;
@@ -691,7 +692,8 @@ a.ghost-btn { text-decoration: none; display: inline-flex; align-items: center; 
   background: #fff;
   outline: none;
 }
-.form-field input[type="text"]:focus {
+.form-field input[type="text"]:focus,
+.form-field select:focus {
   border-color: #a5b4fc;
   box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
 }
