@@ -24,7 +24,7 @@ if not exist "config.yml" (
 set "PYTHON=python"
 if exist ".venv\Scripts\python.exe" set "PYTHON=.venv\Scripts\python.exe"
 
-"%PYTHON%" -c "import flask, yaml" >nul 2>&1
+"%PYTHON%" -c "import flask, yaml, openpyxl" >nul 2>&1
 if errorlevel 1 (
   echo [提示] 依赖未安装，正在安装...
   "%PYTHON%" -m pip install -r requirements.txt

@@ -196,7 +196,10 @@
   <section class="panel table-card author-card">
     <div class="card-head">
       <h2>作者工作量统计</h2>
-      <span class="hint">多项目时显示各项目的提交数与新增/删除行；点击表头可排序</span>
+      <div class="table-tools">
+        <span class="hint">多项目时显示各项目的提交数与新增/删除行；点击表头可排序</span>
+        <button class="ghost-btn" id="export-authors">导出 Excel</button>
+      </div>
     </div>
     <div class="table-wrap">
       <table id="author-table">
@@ -211,10 +214,11 @@
             <th class="num sortable" data-key="files">变更文件<span class="arrow"></span></th>
             <th class="num sortable" data-key="active_days">活跃天数<span class="arrow"></span></th>
             <th>最近提交</th>
+            <th class="export-col">导出</th>
           </tr>
         </thead>
         <tbody id="author-body">
-          <tr><td colspan="9" class="empty">正在加载作者数据…</td></tr>
+          <tr><td colspan="10" class="empty">正在加载作者数据…</td></tr>
         </tbody>
       </table>
     </div>
@@ -226,6 +230,7 @@
       <div class="table-tools">
         <input type="search" id="search-input" placeholder="搜索作者 / 备注 / 版本号">
         <span class="hint" id="table-total"></span>
+        <button class="ghost-btn" id="export-commits">导出 Excel</button>
       </div>
     </div>
     <div class="table-wrap">

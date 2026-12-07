@@ -538,7 +538,7 @@ td.total-lines { font-weight: 650; color: #334155; }
 .rank.top1 { background: #fef3c7; color: #b45309; }
 .rank.top2 { background: #e5e7eb; color: #4b5563; }
 .rank.top3 { background: #ffedd5; color: #c2410c; }
-.table-tools { display: flex; align-items: center; gap: 12px; }
+.table-tools { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
 .table-tools input {
   width: 240px;
   border: 1px solid var(--line);
@@ -550,6 +550,16 @@ td.total-lines { font-weight: 650; color: #334155; }
 .table-tools input:focus { border-color: #a5b4fc; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12); }
 
 .table-wrap { overflow-x: auto; }
+.export-col { text-align: right; white-space: nowrap; }
+.export-cell { text-align: right; white-space: nowrap; }
+.export-cell .ghost-btn {
+  border-color: transparent;
+  background: transparent;
+  color: var(--accent);
+  padding: 3px 9px;
+  font-size: 12px;
+}
+.export-cell .ghost-btn:hover { background: var(--accent-soft); border-color: transparent; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 thead th {
   text-align: left;

@@ -413,6 +413,14 @@ function bindEvents() {
     drawAuthorTable();
   });
 
+  $('export-authors').addEventListener('click', exportAuthors);
+  $('export-commits').addEventListener('click', exportCommits);
+  $('author-body').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-export-author]');
+    if (!button) return;
+    exportAuthorCommits(button.dataset.exportAuthor);
+  });
+
   $('search-input').addEventListener('input', (event) => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
@@ -838,6 +846,7 @@ function renderAuthorHead() {
       <th${span} class="num sortable${active('files')}" data-key="files">变更文件<span class="arrow">${arrow('files')}</span></th>
       <th${span} class="num sortable${active('active_days')}" data-key="active_days">活跃天数<span class="arrow">${arrow('active_days')}</span></th>
       <th${span}>最近提交</th>
+      <th${span} class="export-col">导出</th>
     </tr>
     ${subRow}`;
 }
@@ -854,7 +863,7 @@ function authorSortValue(row, key) {
 function drawAuthorTable() {
   const tbody = $('author-body');
   const showRepos = authorRepos.length > 1;
-  const columnCount = 9 + (showRepos ? authorRepos.length * 3 : 0);
+  const columnCount = 10 + (showRepos ? authorRepos.length * 3 : 0);
   if (!authorRows.length) {
     tbody.innerHTML = `<tr><td colspan="${columnCount}" class="empty">当前筛选条件下暂无作者数据</td></tr>`;
     return;
@@ -889,6 +898,7 @@ function drawAuthorTable() {
         <td class="num">${num(row.files)}</td>
         <td class="num">${num(row.active_days)}</td>
         <td>${esc((row.last_date || '').slice(0, 16))}</td>
+        <td class="export-cell"><button class="ghost-btn" data-export-author="${esc(row.author)}">导出</button></td>
       </tr>`;
   }).join('');
 }
@@ -967,6 +977,35 @@ function renderDirs(data) {
 }
 
 /* ---------------- 提交明细 ---------------- */
+
+function downloadExport(url) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function exportParams() {
+  const params = buildParams();
+  if (state.q) params.set('q', state.q);
+  return params;
+}
+
+function exportCommits() {
+  downloadExport(`/api/export/commits.xlsx?${exportParams().toString()}`);
+}
+
+function exportAuthors() {
+  downloadExport(`/api/export/authors.xlsx?${exportParams().toString()}`);
+}
+
+function exportAuthorCommits(author) {
+  const params = exportParams();
+  params.set('author', author);
+  downloadExport(`/api/export/commits.xlsx?${params.toString()}`);
+}
 
 function renderCommits(data) {
   const items = data.items || [];

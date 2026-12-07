@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+import csv
+import io
 import json
 import os
 from pathlib import Path
@@ -14,7 +16,7 @@ import subprocess
 import time
 from xml.etree import ElementTree as ET
 
-from flask import Flask, jsonify, render_template, request
+from flask import Flask, Response, jsonify, render_template, request, stream_with_context
 
 from collector import (
     Collector,
@@ -397,6 +399,226 @@ def discover_local_repos(config: dict, db: Database) -> dict:
 
     items.sort(key=lambda item: (item["provider"] != "svn", item["name"].lower()))
     return {"items": items, "roots": roots, "scanned": visited, "truncated": truncated}
+
+
+def _csv_safe(value):
+    """避免 CSV 公式注入，同时保持数字原样。"""
+    if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+def csv_response(filename: str, header: list[str], rows):
+    """流式返回带 UTF-8 BOM 的 CSV，Excel 可直接打开中文。"""
+
+    def generate():
+        buffer = io.StringIO()
+        buffer.write("\ufeff")
+        writer = csv.writer(buffer)
+        writer.writerow(header)
+        yield buffer.getvalue()
+        buffer.seek(0)
+        buffer.truncate(0)
+        for row in rows:
+            writer.writerow([_csv_safe(value) for value in row])
+            yield buffer.getvalue()
+            buffer.seek(0)
+            buffer.truncate(0)
+
+    return Response(
+        stream_with_context(generate()),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+COMMIT_EXPORT_HEADER = [
+    "仓库",
+    "类型",
+    "版本/提交",
+    "作者",
+    "提交时间",
+    "分支",
+    "目录",
+    "文件数",
+    "新增行",
+    "删除行",
+    "统计状态",
+    "提交说明",
+]
+AUTHOR_EXPORT_HEADER = [
+    "作者",
+    "总提交数",
+    "新增行",
+    "删除行",
+    "影响行数",
+    "变更文件",
+    "活跃天数",
+    "最近提交",
+]
+
+
+def commit_export_rows(db: Database, where: str, params: list):
+    def rows():
+        with closing(db.connect()) as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT r.name AS repo,
+                       r.provider AS provider,
+                       v.rev AS rev,
+                       v.external_id AS external_id,
+                       v.author AS author,
+                       v.commit_date AS date,
+                       v.branch AS branch,
+                       v.top_dir AS top_dir,
+                       v.files_changed AS files,
+                       v.added_lines AS added,
+                       v.deleted_lines AS deleted,
+                       v.line_status AS line_status,
+                       v.message AS message
+                {BASE_JOIN}
+                WHERE {where}
+                ORDER BY v.commit_date DESC, v.rev DESC
+                """,
+                params,
+            )
+            for row in cursor:
+                provider = "Git" if row["provider"] == "github" else "SVN"
+                version = (
+                    row["external_id"]
+                    if row["provider"] == "github" and row["external_id"]
+                    else f"r{row['rev']}"
+                )
+                status = {
+                    "done": "已统计",
+                    "pending": "待统计",
+                    "failed": "失败",
+                }.get(row["line_status"], row["line_status"] or "")
+                yield [
+                    row["repo"],
+                    provider,
+                    version,
+                    row["author"] or "",
+                    row["date"] or "",
+                    row["branch"] or "",
+                    row["top_dir"] or "",
+                    row["files"] or 0,
+                    "" if row["added"] is None else row["added"],
+                    "" if row["deleted"] is None else row["deleted"],
+                    status,
+                    row["message"] or "",
+                ]
+
+    return rows()
+
+
+def author_export_rows(db: Database, where: str, params: list):
+    def rows():
+        with closing(db.connect()) as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT v.author AS author,
+                       COUNT(*) AS commits,
+                       COALESCE(SUM(v.added_lines), 0) AS added,
+                       COALESCE(SUM(v.deleted_lines), 0) AS deleted,
+                       COALESCE(SUM(v.added_lines), 0)
+                           + COALESCE(SUM(v.deleted_lines), 0) AS total,
+                       COALESCE(SUM(v.files_changed), 0) AS files,
+                       COUNT(DISTINCT date(v.commit_date)) AS active_days,
+                       MAX(v.commit_date) AS last_date
+                {BASE_JOIN}
+                WHERE {where}
+                GROUP BY v.author
+                ORDER BY commits DESC, total DESC
+                """,
+                params,
+            )
+            for row in cursor:
+                yield [
+                    row["author"] or "",
+                    row["commits"],
+                    row["added"],
+                    row["deleted"],
+                    row["total"],
+                    row["files"],
+                    row["active_days"],
+                    row["last_date"] or "",
+                ]
+
+    return rows()
+
+
+def _text_width(value) -> int:
+    text = str(value or "")
+    return sum(2 if ord(ch) > 127 else 1 for ch in text)
+
+
+def xlsx_response(filename: str, sheet_title: str, header: list[str], rows):
+    """生成带列宽、表头样式和冻结首行的 Excel 文件。"""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = sheet_title
+    sheet.append(header)
+
+    widths = [_text_width(item) for item in header]
+    row_index = 1
+    for row in rows:
+        row_index += 1
+        values = [_csv_safe(value) for value in row]
+        sheet.append(values)
+        for index, value in enumerate(values):
+            width = _text_width(value)
+            if width > widths[index]:
+                widths[index] = width
+        if len(values) >= 12:
+            text = str(values[11] or "")
+            if text:
+                lines = max(1, (_text_width(text) + 54) // 55) + text.count("\n")
+                sheet.row_dimensions[row_index].height = min(15 * lines, 90)
+
+    header_fill = PatternFill("solid", fgColor="EEF2FF")
+    header_font = Font(bold=True, color="1F2937")
+    for cell in sheet[1]:
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for index, width in enumerate(widths, start=1):
+        if len(header) >= 12 and index == 12:
+            width = min(max(width + 2, 30), 60)
+        else:
+            width = min(max(width + 2, 12), 45)
+        sheet.column_dimensions[get_column_letter(index)].width = width
+
+    if len(header) >= 12:
+        for row_cells in sheet.iter_rows(min_row=2):
+            row_cells[11].alignment = Alignment(vertical="top", wrap_text=True)
+
+    sheet.freeze_panes = "A2"
+    sheet.auto_filter.ref = sheet.dimensions
+
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+    return Response(
+        buffer.getvalue(),
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _export_filename(prefix: str, extension: str, tz, author: str | None = None) -> str:
+    timestamp = datetime.now(tz).strftime("%Y%m%d-%H%M%S")
+    suffix = ""
+    author = (author or "").strip()
+    if author and author != "all":
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "_", author).strip("_")[:40]
+        if safe:
+            suffix = f"-{safe}"
+    return f"{prefix}{suffix}-{timestamp}.{extension}"
 
 
 def create_app() -> Flask:
@@ -992,6 +1214,44 @@ def create_app() -> Flask:
             params + [size, (page - 1) * size],
         )
         return jsonify({"total": total, "page": page, "size": size, "items": items})
+
+    @app.get("/api/export/commits.csv")
+    def api_export_commits():
+        where, params, _ = build_filters(tz)
+        filename = _export_filename("commits", "csv", tz, request.args.get("author"))
+        return csv_response(
+            filename, COMMIT_EXPORT_HEADER, commit_export_rows(db, where, params)
+        )
+
+    @app.get("/api/export/commits.xlsx")
+    def api_export_commits_xlsx():
+        where, params, _ = build_filters(tz)
+        filename = _export_filename("commits", "xlsx", tz, request.args.get("author"))
+        return xlsx_response(
+            filename,
+            "提交记录",
+            COMMIT_EXPORT_HEADER,
+            commit_export_rows(db, where, params),
+        )
+
+    @app.get("/api/export/authors.csv")
+    def api_export_authors():
+        where, params, _ = build_filters(tz)
+        filename = _export_filename("authors", "csv", tz)
+        return csv_response(
+            filename, AUTHOR_EXPORT_HEADER, author_export_rows(db, where, params)
+        )
+
+    @app.get("/api/export/authors.xlsx")
+    def api_export_authors_xlsx():
+        where, params, _ = build_filters(tz)
+        filename = _export_filename("authors", "xlsx", tz)
+        return xlsx_response(
+            filename,
+            "作者统计",
+            AUTHOR_EXPORT_HEADER,
+            author_export_rows(db, where, params),
+        )
 
     @app.get("/api/status")
     def api_status():
