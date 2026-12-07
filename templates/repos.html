@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>仓库配置 · SVN 代码统计看板</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">SVN</div>
+      <div>
+        <h1>仓库配置</h1>
+        <p class="subtitle">在这里维护参与统计的 SVN 仓库</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <a class="ghost-btn" href="/properties">仓库属性</a>
+      <a class="ghost-btn" href="/">返回看板</a>
+    </div>
+  </header>
+
+  <section class="panel warning-panel">
+    仓库配置保存在本地 SQLite，保存后会自动触发采集。当前页面没有登录鉴权，请仅在内网使用；
+    工作副本路径需要是服务器本机真实存在的路径。
+  </section>
+
+  <section class="panel table-card repo-panel">
+    <div class="card-head">
+      <h2>仓库列表</h2>
+      <div class="repo-toolbar">
+        <span class="hint" id="repo-summary"></span>
+        <button class="ghost-btn" id="refresh-repos">刷新</button>
+        <button class="primary-btn" id="add-repo">新增仓库</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>仓库 URL</th>
+            <th>工作副本</th>
+            <th>状态</th>
+            <th class="num">提交数</th>
+            <th>最后采集</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="repo-body">
+          <tr><td colspan="7" class="empty">正在加载仓库…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel repo-form hidden" id="repo-form-panel">
+    <div class="card-head">
+      <h2 id="repo-form-title">新增仓库</h2>
+      <span class="hint">保存后会自动触发一次采集</span>
+    </div>
+    <form id="repo-form">
+      <div class="form-grid">
+        <label class="form-field">仓库名称
+          <input type="text" id="f-name" placeholder="例如 project-a" required>
+        </label>
+        <label class="form-field">仓库 URL
+          <input type="text" id="f-url" placeholder="https://svn.example.com/svn/project" required>
+        </label>
+        <label class="form-field">工作副本路径（可选）
+          <input type="text" id="f-working-copy" placeholder="C:/work/project，留空则从 SVN 服务器读取属性">
+        </label>
+        <label class="form-field checkbox-field">
+          <input type="checkbox" id="f-enabled" checked> 启用采集
+        </label>
+      </div>
+      <div class="form-error hidden" id="form-error"></div>
+      <div class="test-result hidden" id="test-result"></div>
+      <div class="form-actions">
+        <button type="button" class="ghost-btn" id="test-repo">测试连接</button>
+        <button type="button" class="ghost-btn" id="cancel-form">取消</button>
+        <button type="submit" class="primary-btn" id="save-repo">保存</button>
+      </div>
+    </form>
+  </section>
+
+  <footer class="footer">
+    停用仓库会保留历史统计但停止采集；只有停用后才提供「清理数据」操作。
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+<script src="{{ url_for('static', filename='repos.js') }}"></script>
+</body>
+</html>

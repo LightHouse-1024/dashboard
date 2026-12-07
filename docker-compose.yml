@@ -1,0 +1,15 @@
+services:
+  svn-dashboard:
+    build: .
+    container_name: svn-dashboard
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./data:/app/data
+      - ./config.yml:/app/config.yml:ro
+    environment:
+      - TZ=Asia/Shanghai
+      # 如需认证，取消注释并填写
+      # - SVN_USERNAME=
+      # - SVN_PASSWORD=

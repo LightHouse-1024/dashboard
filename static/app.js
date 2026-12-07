@@ -1,0 +1,948 @@
+const state = {
+  repos: new Set(),
+  range: 'all',
+  month: '',
+  granularity: 'week',
+  author: 'all',
+  branch: 'all',
+  dir: 'all',
+  page: 1,
+  size: 20,
+  q: '',
+  customStart: '',
+  customEnd: '',
+  heatmapYear: null,
+  heatmapYears: [],
+};
+
+const charts = { trend: null, author: null, branch: null, dir: null };
+let authorRows = [];
+let authorRepos = [];
+const authorSort = { key: 'commits', dir: 'desc' };
+let lastStatus = null;
+let lastCoverageTotal = null;
+let lastCoverageDone = null;
+let collectorRunning = false;
+let lastDataAt = 0;
+let loadSeq = 0;
+let commitSeq = 0;
+let heatmapSeq = 0;
+let lastHeatmapData = null;
+let heatmapResizeTimer = null;
+let searchTimer = null;
+
+const $ = (id) => document.getElementById(id);
+
+function esc(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[ch]));
+}
+
+function num(value) {
+  return Number(value || 0).toLocaleString('zh-CN');
+}
+
+function setText(id, value) {
+  const el = $(id);
+  if (el) el.textContent = num(value);
+}
+
+function localISO(date) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function buildParams(extra = {}) {
+  const params = new URLSearchParams();
+  if (state.repos.size) state.repos.forEach((name) => params.append('repo', name));
+  params.set('range', state.range);
+  if (state.range === 'custom') {
+    if (state.customStart) params.set('start', state.customStart);
+    if (state.customEnd) params.set('end', state.customEnd);
+  }
+  if (state.month) params.set('month', state.month);
+  if (state.author !== 'all') params.set('author', state.author);
+  if (state.branch !== 'all') params.set('branch', state.branch);
+  if (state.dir !== 'all') params.set('dir', state.dir);
+  Object.entries(extra).forEach(([key, value]) => params.set(key, value));
+  return params;
+}
+
+async function getJSON(url, params) {
+  const query = params ? `?${params.toString()}` : '';
+  const response = await fetch(`${url}${query}`);
+  if (!response.ok) throw new Error(`${url} 请求失败（${response.status}）`);
+  return response.json();
+}
+
+function commitParams() {
+  const params = buildParams();
+  params.set('page', state.page);
+  params.set('size', state.size);
+  if (state.q) params.set('q', state.q);
+  return params;
+}
+
+function heatmapParams() {
+  const params = new URLSearchParams();
+  if (state.repos.size) state.repos.forEach((name) => params.append('repo', name));
+  if (state.author !== 'all') params.set('author', state.author);
+  if (state.branch !== 'all') params.set('branch', state.branch);
+  if (state.dir !== 'all') params.set('dir', state.dir);
+  if (state.heatmapYear) params.set('year', state.heatmapYear);
+  return params;
+}
+
+/* ---------------- 初始化 ---------------- */
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (window.Chart) {
+    Chart.defaults.font.family = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
+    Chart.defaults.color = '#6b7280';
+    Chart.register(emptyStatePlugin);
+  }
+  bindEvents();
+  init();
+});
+
+async function init() {
+  try {
+    await loadFilters();
+    await loadAll();
+  } catch (error) {
+    showError(error);
+  }
+  pollStatus();
+  setInterval(pollStatus, 5000);
+}
+
+function showError(error) {
+  const el = $('collector-status');
+  el.classList.remove('running', 'idle');
+  el.classList.add('error');
+  $('status-text').textContent = String(error && error.message ? error.message : error);
+}
+
+async function loadFilters() {
+  const data = await getJSON('/api/filters');
+  const names = new Set((data.repos || []).map((repo) => repo.name));
+  if (state.repos.size === 0) {
+    state.repos = new Set(names);
+  } else {
+    state.repos = new Set([...state.repos].filter((name) => names.has(name)));
+  }
+  renderRepoChips(data.repos || []);
+  fillSelect('author-select', data.authors || [], '全部作者');
+  fillSelect('branch-select', data.branches || [], '全部分支');
+  fillSelect('dir-select', data.dirs || [], '全部目录');
+  fillMonthSelect(data.months || []);
+}
+
+function renderRepoChips(repos) {
+  const container = $('repo-chips');
+  container.innerHTML = '';
+  if (!repos.length) {
+    container.innerHTML = '<span class="muted">配置中暂无仓库</span>';
+    return;
+  }
+  repos.forEach((repo) => {
+    const button = document.createElement('button');
+    button.className = state.repos.has(repo.name) ? 'chip active' : 'chip';
+    button.dataset.repo = repo.name;
+    button.title = repo.url;
+    button.innerHTML = `${esc(repo.name)}<span class="rev">r${num(repo.last_rev)}</span>`;
+    button.addEventListener('click', () => {
+      if (state.repos.has(repo.name)) {
+        state.repos.delete(repo.name);
+        button.classList.remove('active');
+      } else {
+        state.repos.add(repo.name);
+        button.classList.add('active');
+      }
+      loadAll();
+    });
+    container.appendChild(button);
+  });
+}
+
+function fillSelect(id, values, allLabel) {
+  const select = $(id);
+  const current = select.value;
+  select.innerHTML = '';
+  const allOption = document.createElement('option');
+  allOption.value = 'all';
+  allOption.textContent = allLabel;
+  select.appendChild(allOption);
+  values.forEach((value) => {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  });
+  if ([...select.options].some((option) => option.value === current)) select.value = current;
+}
+
+function fillMonthSelect(months) {
+  const select = $('month-select');
+  const current = state.month || select.value;
+  select.innerHTML = '';
+  const allOption = document.createElement('option');
+  allOption.value = '';
+  allOption.textContent = '全部月份';
+  select.appendChild(allOption);
+  months.forEach((month) => {
+    const option = document.createElement('option');
+    option.value = month;
+    option.textContent = `${month.slice(0, 4)}年${month.slice(5, 7)}月`;
+    select.appendChild(option);
+  });
+  if (months.includes(current)) {
+    select.value = current;
+    state.month = current;
+  } else {
+    select.value = '';
+    state.month = '';
+  }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+function bindEvents() {
+  $('range-segmented').addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const range = button.dataset.range;
+    state.range = range;
+    state.month = '';
+    $('month-select').value = '';
+    [...$('range-segmented').children].forEach((item) => item.classList.toggle('active', item === button));
+    const custom = $('custom-range');
+    if (range === 'custom') {
+      custom.classList.remove('hidden');
+      if (!$('start-date').value) $('start-date').value = localISO(new Date(Date.now() - 29 * 86400000));
+      if (!$('end-date').value) $('end-date').value = localISO(new Date());
+      state.customStart = $('start-date').value;
+      state.customEnd = $('end-date').value;
+    } else {
+      custom.classList.add('hidden');
+    }
+    loadAll();
+  });
+
+  $('apply-range').addEventListener('click', () => {
+    state.customStart = $('start-date').value;
+    state.customEnd = $('end-date').value;
+    state.range = 'custom';
+    state.month = '';
+    $('month-select').value = '';
+    [...$('range-segmented').children].forEach((item) => {
+      item.classList.toggle('active', item.dataset.range === 'custom');
+    });
+    loadAll();
+  });
+
+  $('month-select').addEventListener('change', (event) => {
+    state.month = event.target.value;
+    if (state.month) {
+      state.range = 'all';
+      state.granularity = 'day';
+      [...$('range-segmented').children].forEach((item) => {
+        item.classList.toggle('active', item.dataset.range === 'all');
+      });
+      [...$('granularity-segmented').children].forEach((item) => {
+        item.classList.toggle('active', item.dataset.gran === 'day');
+      });
+      $('custom-range').classList.add('hidden');
+    }
+    loadAll();
+  });
+
+  $('granularity-segmented').addEventListener('click', (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    state.granularity = button.dataset.gran;
+    [...$('granularity-segmented').children].forEach((item) => item.classList.toggle('active', item === button));
+    loadTrendOnly();
+  });
+
+  $('heatmap-years').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-year]');
+    if (!button) return;
+    state.heatmapYear = Number(button.dataset.year);
+    loadHeatmapOnly();
+  });
+
+  window.addEventListener('resize', () => {
+    if (!lastHeatmapData) return;
+    clearTimeout(heatmapResizeTimer);
+    heatmapResizeTimer = setTimeout(() => renderHeatmap(lastHeatmapData), 150);
+  });
+
+  ['author-select', 'branch-select', 'dir-select'].forEach((id) => {
+    $(id).addEventListener('change', () => {
+      state[id.replace('-select', '')] = $(id).value;
+      loadAll();
+    });
+  });
+
+  $('author-table').addEventListener('click', (event) => {
+    const header = event.target.closest('th.sortable');
+    if (!header) return;
+    const key = header.dataset.key;
+    if (authorSort.key === key) {
+      authorSort.dir = authorSort.dir === 'desc' ? 'asc' : 'desc';
+    } else {
+      authorSort.key = key;
+      authorSort.dir = 'desc';
+    }
+    renderAuthorHead();
+    drawAuthorTable();
+  });
+
+  $('search-input').addEventListener('input', (event) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.q = event.target.value.trim();
+      state.page = 1;
+      loadCommitsOnly();
+    }, 350);
+  });
+
+  $('prev-page').addEventListener('click', () => {
+    if (state.page <= 1) return;
+    state.page -= 1;
+    loadCommitsOnly();
+  });
+
+  $('next-page').addEventListener('click', () => {
+    state.page += 1;
+    loadCommitsOnly();
+  });
+
+  $('refresh-btn').addEventListener('click', async () => {
+    const button = $('refresh-btn');
+    button.disabled = true;
+    button.textContent = '正在触发…';
+    try {
+      await fetch('/api/collect', { method: 'POST' });
+    } catch (error) {
+      showError(error);
+    }
+    setTimeout(() => {
+      button.disabled = false;
+      button.textContent = '刷新数据';
+      pollStatus();
+    }, 800);
+  });
+}
+
+/* ---------------- 加载数据 ---------------- */
+
+async function loadAll({ resetPage = true } = {}) {
+  if (resetPage) state.page = 1;
+  const token = ++loadSeq;
+  const [summary, trend, authors, branches, dirs, commits, heatmap] = await Promise.all([
+    getJSON('/api/summary', buildParams()),
+    getJSON('/api/trend', buildParams({ granularity: state.granularity })),
+    getJSON('/api/authors', buildParams()),
+    getJSON('/api/branches', buildParams()),
+    getJSON('/api/dirs', buildParams()),
+    getJSON('/api/commits', commitParams()),
+    getJSON('/api/heatmap', heatmapParams()),
+  ]);
+  if (token !== loadSeq) return;
+  lastDataAt = Date.now();
+  renderSummary(summary);
+  renderTrend(trend);
+  renderAuthors(authors);
+  renderAuthorTable(authors);
+  renderBranches(branches);
+  renderDirs(dirs);
+  renderCommits(commits);
+  renderHeatmap(heatmap);
+}
+
+async function loadTrendOnly() {
+  const token = ++loadSeq;
+  const data = await getJSON('/api/trend', buildParams({ granularity: state.granularity }));
+  if (token !== loadSeq) return;
+  renderTrend(data);
+}
+
+async function loadCommitsOnly() {
+  const token = ++commitSeq;
+  const data = await getJSON('/api/commits', commitParams());
+  if (token !== commitSeq) return;
+  renderCommits(data);
+}
+
+async function loadHeatmapOnly() {
+  const token = ++heatmapSeq;
+  const data = await getJSON('/api/heatmap', heatmapParams());
+  if (token !== heatmapSeq) return;
+  renderHeatmap(data);
+}
+
+function renderHeatmapYears() {
+  const years = state.heatmapYears.length
+    ? state.heatmapYears
+    : [state.heatmapYear || new Date().getFullYear()];
+  $('heatmap-years').innerHTML = years
+    .map(
+      (year) =>
+        `<button type="button" class="${Number(year) === Number(state.heatmapYear) ? 'active' : ''}" data-year="${year}">${year}</button>`
+    )
+    .join('');
+}
+
+function renderHeatmap(data) {
+  lastHeatmapData = data;
+  const year = Number(data.year || new Date().getFullYear());
+  state.heatmapYear = year;
+  state.heatmapYears = (data.years || []).map(Number);
+  renderHeatmapYears();
+
+  const total = Number(data.total || 0);
+  $('heatmap-summary').textContent = `${year} 年共 ${num(total)} 次提交`;
+
+  const counts = new Map();
+  (data.items || []).forEach((item) => {
+    counts.set(item.day, Number(item.commits || 0));
+  });
+  const max = Math.max(1, ...counts.values());
+  const firstDay = new Date(year, 0, 1).getDay();
+  const isLeap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInYear = isLeap ? 366 : 365;
+  const weeks = Math.ceil((firstDay + daysInYear) / 7);
+  const pad = (value) => String(value).padStart(2, '0');
+
+  const scrollEl = document.querySelector('.heatmap-scroll');
+  const available = scrollEl ? scrollEl.clientWidth : 0;
+  const cellSize = available > 100
+    ? Math.max(8, Math.min(20, Math.floor((available - (weeks - 1) * 3) / weeks)))
+    : 11;
+  $('heatmap-layout').style.setProperty('--cell', `${cellSize}px`);
+
+  const weekColumns = [];
+  for (let week = 0; week < weeks; week += 1) {
+    let cells = '';
+    for (let day = 0; day < 7; day += 1) {
+      const offset = week * 7 + day - firstDay;
+      if (offset < 0 || offset >= daysInYear) {
+        cells += '<span class="heatmap-cell empty"></span>';
+        continue;
+      }
+      const date = new Date(year, 0, 1 + offset);
+      const key = `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+      const count = counts.get(key) || 0;
+      const level = count === 0 ? 0 : Math.min(4, Math.max(1, Math.ceil((count / max) * 4)));
+      const title = `${key}：${count} 次提交`;
+      cells += `<span class="heatmap-cell level${level}" title="${esc(title)}"></span>`;
+    }
+    weekColumns.push(`<div class="heatmap-week">${cells}</div>`);
+  }
+
+  const monthLabels = [];
+  let dayOffset = 0;
+  for (let month = 0; month < 12; month += 1) {
+    const weekIndex = Math.floor((firstDay + dayOffset) / 7);
+    monthLabels.push(
+      `<span class="heatmap-month-label" style="grid-column:${weekIndex + 1}">${month + 1}月</span>`
+    );
+    dayOffset += new Date(year, month + 1, 0).getDate();
+  }
+
+  $('heatmap-layout').innerHTML = `
+    <div class="heatmap-weekdays">
+      <span></span><span>一</span><span></span><span>三</span><span></span><span>五</span><span></span>
+    </div>
+    <div class="heatmap-main">
+      <div class="heatmap-months">${monthLabels.join('')}</div>
+      <div class="heatmap-weeks">${weekColumns.join('')}</div>
+    </div>`;
+
+  let longestStreak = 0;
+  let currentStreak = 0;
+  for (let offset = 0; offset < daysInYear; offset += 1) {
+    const date = new Date(year, 0, 1 + offset);
+    const key = `${year}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+    if ((counts.get(key) || 0) > 0) {
+      currentStreak += 1;
+      longestStreak = Math.max(longestStreak, currentStreak);
+    } else {
+      currentStreak = 0;
+    }
+  }
+  let maxEntry = null;
+  counts.forEach((count, day) => {
+    if (!maxEntry || count >= maxEntry[1]) maxEntry = [day, count];
+  });
+  const activeDays = counts.size;
+  const average = activeDays ? (total / activeDays).toFixed(1) : '0';
+
+  $('heatmap-stats').innerHTML = `
+    <div class="heatmap-stat">
+      <span>活跃天数</span>
+      <strong>${num(activeDays)} 天</strong>
+    </div>
+    <div class="heatmap-stat">
+      <span>日均提交</span>
+      <strong>${average} 次</strong>
+      <small>按活跃日计算</small>
+    </div>
+    <div class="heatmap-stat">
+      <span>单日最高</span>
+      <strong>${num(maxEntry ? maxEntry[1] : 0)} 次</strong>
+      <small>${esc(maxEntry ? maxEntry[0] : '—')}</small>
+    </div>
+    <div class="heatmap-stat">
+      <span>最长连续提交</span>
+      <strong>${num(longestStreak)} 天</strong>
+    </div>`;
+}
+
+function renderSummary(data) {
+  const summary = data.summary || {};
+  setText('kpi-commits', summary.commits);
+  setText('kpi-added', summary.added);
+  setText('kpi-deleted', summary.deleted);
+  setText('kpi-files', summary.files);
+  setText('kpi-authors', summary.authors);
+  updateCoverage(data.coverage || {});
+  if (lastCoverageTotal === null) lastCoverageTotal = (data.coverage || {}).total ?? 0;
+  if (lastCoverageDone === null) lastCoverageDone = (data.coverage || {}).done ?? 0;
+}
+
+function updateCoverage(coverage) {
+  const total = Number(coverage.total || 0);
+  const done = Number(coverage.done || 0);
+  const failed = Number(coverage.failed || 0);
+  const partial = done < total;
+  let text = '增删行统计准备中…';
+  if (total > 0) {
+    const percent = Math.round((done / total) * 100);
+    text = `增删行统计：已完成 ${num(done)} / ${num(total)} 个提交（${percent}%）`;
+    if (failed > 0) text += `，失败 ${num(failed)}`;
+    if (partial) text += '，当前为部分数据，完成前数值会持续变化';
+  }
+  $('coverage-text').textContent = text;
+  $('coverage-fill').style.width = total > 0 ? `${(done / total) * 100}%` : '0%';
+  $('coverage-bar').classList.toggle('recalculating', partial && collectorRunning);
+}
+
+/* ---------------- 图表 ---------------- */
+
+const chartColors = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#8b5cf6', '#ec4899', '#84cc16', '#f97316', '#14b8a6'];
+
+const emptyStatePlugin = {
+  id: 'emptyState',
+  afterDraw(chart) {
+    const datasets = chart.data.datasets || [];
+    const hasData = datasets.some((dataset) => (dataset.data || []).some((value) => Number(value) !== 0));
+    if (hasData) return;
+    const { ctx, chartArea } = chart;
+    if (!chartArea) return;
+    ctx.save();
+    ctx.fillStyle = '#9ca3af';
+    ctx.font = '13px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('暂无数据', (chartArea.left + chartArea.right) / 2, (chartArea.top + chartArea.bottom) / 2);
+    ctx.restore();
+  },
+};
+
+function destroyChart(name) {
+  if (charts[name]) {
+    charts[name].destroy();
+    charts[name] = null;
+  }
+}
+
+function renderTrend(data) {
+  const items = data.items || [];
+  const labels = items.map((item) => item.bucket);
+  const added = items.map((item) => item.added);
+  const deleted = items.map((item) => -(item.deleted || 0));
+  const commits = items.map((item) => item.commits);
+
+  destroyChart('trend');
+  charts.trend = new Chart($('trend-chart').getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: '新增行', data: added, borderColor: '#16a34a', backgroundColor: 'rgba(22,163,74,.10)',
+          fill: true, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y',
+        },
+        {
+          label: '删除行', data: deleted, borderColor: '#dc2626', backgroundColor: 'rgba(220,38,38,.08)',
+          fill: true, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y',
+        },
+        {
+          label: '提交次数', data: commits, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,.12)',
+          fill: false, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y1',
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { position: 'top', align: 'end', labels: { usePointStyle: true, boxWidth: 8 } },
+        tooltip: {
+          callbacks: {
+            label: (context) => {
+              const value = context.dataset.label === '删除行'
+                ? Math.abs(context.parsed.y)
+                : context.parsed.y;
+              return `${context.dataset.label}：${num(value)}`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 14, font: { size: 11 } },
+        },
+        y: {
+          position: 'left',
+          grid: { color: '#f0f1f5' },
+          ticks: {
+            callback: (value) => {
+              const abs = Math.abs(value);
+              return abs >= 10000 ? `${(value / 10000).toFixed(1)}万` : num(value);
+            },
+          },
+          title: { display: true, text: '行数', color: '#9ca3af' },
+        },
+        y1: {
+          position: 'right',
+          grid: { display: false },
+          ticks: { precision: 0 },
+          title: { display: true, text: '提交次数', color: '#9ca3af' },
+        },
+      },
+    },
+  });
+}
+
+function renderAuthors(data) {
+  const items = (data.items || []).slice(0, 20);
+  destroyChart('author');
+  charts.author = new Chart($('author-chart').getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels: items.map((item) => item.author),
+      datasets: [{
+        label: '提交次数',
+        data: items.map((item) => item.commits),
+        backgroundColor: '#818cf8',
+        hoverBackgroundColor: '#6366f1',
+        borderRadius: 6,
+        maxBarThickness: 20,
+      }],
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (context) => `提交 ${num(context.parsed.x)} 次`,
+            afterLabel: (context) => {
+              const item = items[context.dataIndex] || {};
+              return `新增 ${num(item.added)} 行 / 删除 ${num(item.deleted)} 行`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: { grid: { color: '#f0f1f5' }, ticks: { precision: 0 } },
+        y: { grid: { display: false }, ticks: { font: { size: 11 } } },
+      },
+    },
+  });
+}
+
+function parseRepoKey(key) {
+  const rest = key.slice(5);
+  const index = rest.lastIndexOf(':');
+  return { name: rest.slice(0, index), metric: rest.slice(index + 1) };
+}
+
+function renderAuthorTable(data) {
+  authorRepos = data.repos || [];
+  if (authorSort.key.startsWith('repo:')) {
+    const { name } = parseRepoKey(authorSort.key);
+    if (!authorRepos.includes(name)) {
+      authorSort.key = 'commits';
+      authorSort.dir = 'desc';
+    }
+  }
+  authorRows = (data.items || []).map((item) => ({
+    ...item,
+    total: Number(item.total || Number(item.added || 0) + Number(item.deleted || 0)),
+  }));
+  renderAuthorHead();
+  drawAuthorTable();
+}
+
+function renderAuthorHead() {
+  const showRepos = authorRepos.length > 1;
+  const span = showRepos ? ' rowspan="2"' : '';
+  const arrow = (key) => (authorSort.key === key ? (authorSort.dir === 'desc' ? '↓' : '↑') : '');
+  const active = (key) => (authorSort.key === key ? ' active' : '');
+  const repoGroups = showRepos
+    ? authorRepos.map((name) => `<th colspan="3" class="repo-group">${esc(name)}</th>`).join('')
+    : '';
+  const repoSubHeaders = showRepos
+    ? authorRepos.map((name) => {
+        const commitKey = `repo:${name}:commits`;
+        const addedKey = `repo:${name}:added`;
+        const deletedKey = `repo:${name}:deleted`;
+        return `<th class="num sortable repo-th${active(commitKey)}" data-key="${esc(commitKey)}">提交<span class="arrow">${arrow(commitKey)}</span></th>
+                <th class="num sortable repo-th${active(addedKey)}" data-key="${esc(addedKey)}">新增<span class="arrow">${arrow(addedKey)}</span></th>
+                <th class="num sortable repo-th${active(deletedKey)}" data-key="${esc(deletedKey)}">删除<span class="arrow">${arrow(deletedKey)}</span></th>`;
+      }).join('')
+    : '';
+  const subRow = showRepos ? `<tr>${repoSubHeaders}</tr>` : '';
+  $('author-head').innerHTML = `
+    <tr>
+      <th${span} class="rank-col">#</th>
+      <th${span}>作者</th>
+      ${repoGroups}
+      <th${span} class="num sortable${active('commits')}" data-key="commits">总提交数<span class="arrow">${arrow('commits')}</span></th>
+      <th${span} class="num sortable${active('added')}" data-key="added">新增行<span class="arrow">${arrow('added')}</span></th>
+      <th${span} class="num sortable${active('deleted')}" data-key="deleted">删除行<span class="arrow">${arrow('deleted')}</span></th>
+      <th${span} class="num sortable${active('total')}" data-key="total">影响行数<span class="arrow">${arrow('total')}</span></th>
+      <th${span} class="num sortable${active('files')}" data-key="files">变更文件<span class="arrow">${arrow('files')}</span></th>
+      <th${span} class="num sortable${active('active_days')}" data-key="active_days">活跃天数<span class="arrow">${arrow('active_days')}</span></th>
+      <th${span}>最近提交</th>
+    </tr>
+    ${subRow}`;
+}
+
+function authorSortValue(row, key) {
+  if (key.startsWith('repo:')) {
+    const { name, metric } = parseRepoKey(key);
+    const stats = (row.repo_stats || {})[name] || {};
+    return Number(stats[metric] || 0);
+  }
+  return Number(row[key] || 0);
+}
+
+function drawAuthorTable() {
+  const tbody = $('author-body');
+  const showRepos = authorRepos.length > 1;
+  const columnCount = 9 + (showRepos ? authorRepos.length * 3 : 0);
+  if (!authorRows.length) {
+    tbody.innerHTML = `<tr><td colspan="${columnCount}" class="empty">当前筛选条件下暂无作者数据</td></tr>`;
+    return;
+  }
+  const rows = [...authorRows].sort((a, b) => {
+    const left = authorSortValue(a, authorSort.key);
+    const right = authorSortValue(b, authorSort.key);
+    return authorSort.dir === 'asc' ? left - right : right - left;
+  });
+  tbody.innerHTML = rows.map((row, index) => {
+    const rankClass = index < 3 ? ` top${index + 1}` : '';
+    const repoCells = showRepos
+      ? authorRepos.map((name) => {
+          const stats = (row.repo_stats || {})[name] || {};
+          const commits = Number(stats.commits || 0);
+          const added = Number(stats.added || 0);
+          const deleted = Number(stats.deleted || 0);
+          return `<td class="num repo-cell${commits ? '' : ' zero'}">${commits ? num(commits) : '—'}</td>
+                  <td class="num repo-cell added${added ? '' : ' zero'}">${added ? num(added) : '—'}</td>
+                  <td class="num repo-cell deleted${deleted ? '' : ' zero'}">${deleted ? num(deleted) : '—'}</td>`;
+        }).join('')
+      : '';
+    return `
+      <tr>
+        <td><span class="rank${rankClass}">${index + 1}</span></td>
+        <td class="author-name">${esc(row.author)}</td>
+        ${repoCells}
+        <td class="num">${num(row.commits)}</td>
+        <td class="num added">${num(row.added)}</td>
+        <td class="num deleted">${num(row.deleted)}</td>
+        <td class="num total-lines">${num(row.total)}</td>
+        <td class="num">${num(row.files)}</td>
+        <td class="num">${num(row.active_days)}</td>
+        <td>${esc((row.last_date || '').slice(0, 16))}</td>
+      </tr>`;
+  }).join('');
+}
+
+function renderBranches(data) {
+  const items = data.items || [];
+  destroyChart('branch');
+  charts.branch = new Chart($('branch-chart').getContext('2d'), {
+    type: 'doughnut',
+    data: {
+      labels: items.map((item) => item.branch),
+      datasets: [{
+        data: items.map((item) => item.commits),
+        backgroundColor: chartColors,
+        borderColor: '#fff',
+        borderWidth: 2,
+        hoverOffset: 6,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '62%',
+      plugins: {
+        legend: { position: 'bottom', labels: { usePointStyle: true, boxWidth: 8 } },
+        tooltip: {
+          callbacks: {
+            label: (context) => {
+              const item = items[context.dataIndex] || {};
+              return `${item.branch}：${num(item.commits)} 次提交 / ${num(item.files)} 个文件`;
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+function renderDirs(data) {
+  const items = data.items || [];
+  destroyChart('dir');
+  charts.dir = new Chart($('dir-chart').getContext('2d'), {
+    type: 'bar',
+    data: {
+      labels: items.map((item) => item.name),
+      datasets: [{
+        label: '提交次数',
+        data: items.map((item) => item.commits),
+        backgroundColor: '#38bdf8',
+        hoverBackgroundColor: '#0ea5e9',
+        borderRadius: 6,
+        maxBarThickness: 18,
+      }],
+    },
+    options: {
+      indexAxis: 'y',
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            label: (context) => {
+              const item = items[context.dataIndex] || {};
+              return `${item.name}：${num(item.commits)} 次提交 / ${num(item.files)} 个文件`;
+            },
+          },
+        },
+      },
+      scales: {
+        x: { grid: { color: '#f0f1f5' }, ticks: { precision: 0 } },
+        y: { grid: { display: false }, ticks: { font: { size: 11 } } },
+      },
+    },
+  });
+}
+
+/* ---------------- 提交明细 ---------------- */
+
+function renderCommits(data) {
+  const items = data.items || [];
+  const total = Number(data.total || 0);
+  const size = Number(data.size || state.size);
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (data.page) state.page = Number(data.page);
+
+  $('table-total').textContent = `共 ${num(total)} 条提交`;
+  $('page-info').textContent = `第 ${num(state.page)} / ${num(pages)} 页`;
+  $('prev-page').disabled = state.page <= 1;
+  $('next-page').disabled = state.page >= pages;
+
+  const tbody = $('commits-body');
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="9" class="empty">当前筛选条件下暂无提交数据</td></tr>';
+    return;
+  }
+
+  const badgeMap = {
+    done: ['done', '已统计'],
+    pending: ['pending', '待统计'],
+    failed: ['failed', '失败'],
+  };
+
+  tbody.innerHTML = items.map((row) => {
+    const [badgeClass, badgeText] = badgeMap[row.line_status] || ['pending', row.line_status || '未知'];
+    const added = row.added == null ? '—' : num(row.added);
+    const deleted = row.deleted == null ? '—' : num(row.deleted);
+    return `
+      <tr>
+        <td><span class="repo-tag">${esc(row.repo)}</span></td>
+        <td>r${num(row.rev)}</td>
+        <td>${esc(row.author)}</td>
+        <td>${esc((row.date || '').slice(0, 16))}</td>
+        <td class="msg" title="${esc(row.message)}">${esc(row.message || '')}</td>
+        <td class="num">${num(row.files)}</td>
+        <td class="num added">${added}</td>
+        <td class="num deleted">${deleted}</td>
+        <td><span class="badge ${badgeClass}">${esc(badgeText)}</span></td>
+      </tr>`;
+  }).join('');
+}
+
+/* ---------------- 状态轮询 ---------------- */
+
+async function pollStatus() {
+  try {
+    const data = await getJSON('/api/status');
+    const collector = data.collector || {};
+    collectorRunning = Boolean(collector.running);
+    updateStatus(collector);
+    updateCoverage(data.coverage || {});
+
+    const coverage = data.coverage || {};
+    const finished = lastStatus && lastStatus.running && !collector.running;
+    const coverageTotal = Number(coverage.total || 0);
+    const coverageDone = Number(coverage.done || 0);
+    const totalChanged = lastCoverageTotal !== null && coverageTotal !== lastCoverageTotal;
+    const doneDropped = lastCoverageDone !== null && coverageDone < lastCoverageDone;
+    const stale = collector.running && Date.now() - lastDataAt > 30000;
+
+    if (finished || totalChanged || doneDropped) {
+      lastCoverageTotal = coverageTotal;
+      lastCoverageDone = coverageDone;
+      loadFilters().then(() => loadAll({ resetPage: false })).catch(showError);
+    } else if (stale) {
+      loadAll({ resetPage: false }).catch(() => {});
+    }
+    lastCoverageDone = coverageDone;
+    lastStatus = collector;
+  } catch (error) {
+    showError(error);
+  }
+}
+
+function updateStatus(collector) {
+  const el = $('collector-status');
+  el.classList.remove('running', 'idle', 'error');
+  if (collector.running) {
+    el.classList.add('running');
+    $('status-text').textContent = collector.message || '采集中…';
+  } else if (collector.phase === 'error' || (collector.last_error && !collector.running)) {
+    el.classList.add('error');
+    $('status-text').textContent = `采集异常：${String(collector.last_error || '').slice(0, 60)}`;
+  } else {
+    el.classList.add('idle');
+    $('status-text').textContent = collector.last_finished
+      ? `数据已更新 · ${collector.last_finished}`
+      : '等待采集';
+  }
+}
