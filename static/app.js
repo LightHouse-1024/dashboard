@@ -1,5 +1,7 @@
 const state = {
   repos: new Set(),
+  allRepos: [],
+  provider: 'all',
   range: 'all',
   month: '',
   granularity: 'week',
@@ -13,6 +15,7 @@ const state = {
   customEnd: '',
   heatmapYear: null,
   heatmapYears: [],
+  repoReloadTimer: null,
 };
 
 const charts = { trend: null, author: null, branch: null, dir: null };
@@ -55,7 +58,12 @@ function localISO(date) {
 
 function buildParams(extra = {}) {
   const params = new URLSearchParams();
-  if (state.repos.size) state.repos.forEach((name) => params.append('repo', name));
+  if (state.repos.size) {
+    state.repos.forEach((name) => params.append('repo', name));
+  } else {
+    params.append('repo', '__none__');
+  }
+  if (state.provider !== 'all') params.set('provider', state.provider);
   params.set('range', state.range);
   if (state.range === 'custom') {
     if (state.customStart) params.set('start', state.customStart);
@@ -86,7 +94,12 @@ function commitParams() {
 
 function heatmapParams() {
   const params = new URLSearchParams();
-  if (state.repos.size) state.repos.forEach((name) => params.append('repo', name));
+  if (state.repos.size) {
+    state.repos.forEach((name) => params.append('repo', name));
+  } else {
+    params.append('repo', '__none__');
+  }
+  if (state.provider !== 'all') params.set('provider', state.provider);
   if (state.author !== 'all') params.set('author', state.author);
   if (state.branch !== 'all') params.set('branch', state.branch);
   if (state.dir !== 'all') params.set('dir', state.dir);
@@ -126,45 +139,83 @@ function showError(error) {
 
 async function loadFilters() {
   const data = await getJSON('/api/filters');
-  const names = new Set((data.repos || []).map((repo) => repo.name));
+  state.allRepos = data.repos || [];
+  const visible = visibleRepos();
+  const names = new Set(visible.map((repo) => repo.name));
   if (state.repos.size === 0) {
     state.repos = new Set(names);
   } else {
     state.repos = new Set([...state.repos].filter((name) => names.has(name)));
   }
-  renderRepoChips(data.repos || []);
+  renderRepoPicker();
   fillSelect('author-select', data.authors || [], '全部作者');
   fillSelect('branch-select', data.branches || [], '全部分支');
   fillSelect('dir-select', data.dirs || [], '全部目录');
   fillMonthSelect(data.months || []);
 }
 
-function renderRepoChips(repos) {
-  const container = $('repo-chips');
-  container.innerHTML = '';
+function visibleRepos() {
+  return (state.allRepos || []).filter(
+    (repo) => state.provider === 'all' || (repo.provider || 'svn') === state.provider,
+  );
+}
+
+function updateRepoPickerLabel() {
+  const visible = visibleRepos();
+  const total = visible.length;
+  const selected = visible.filter((repo) => state.repos.has(repo.name)).length;
+  let text = '暂无仓库';
+  if (total) {
+    if (selected === total) text = `全部 ${total} 个仓库`;
+    else if (selected === 0) text = '未选择仓库';
+    else text = `已选 ${selected} / ${total}`;
+  }
+  $('repo-picker-label').textContent = text;
+  $('repo-picker-count').textContent = total ? `已选 ${selected} / ${total}` : '';
+  $('repo-picker-btn').classList.toggle('active', $('repo-picker-panel').classList.contains('hidden') === false);
+}
+
+function renderRepoPicker() {
+  const list = $('repo-picker-list');
+  const keyword = ($('repo-search').value || '').trim().toLowerCase();
+  const repos = visibleRepos().filter(
+    (repo) => !keyword || repo.name.toLowerCase().includes(keyword),
+  );
   if (!repos.length) {
-    container.innerHTML = '<span class="muted">配置中暂无仓库</span>';
+    list.innerHTML = '<div class="repo-picker-empty">没有匹配的仓库</div>';
+    updateRepoPickerLabel();
     return;
   }
-  repos.forEach((repo) => {
-    const button = document.createElement('button');
-    button.className = state.repos.has(repo.name) ? 'chip active' : 'chip';
-    button.dataset.repo = repo.name;
-    button.title = repo.url;
-    const refLabel = repo.provider === 'github' ? 'GitHub' : `r${num(repo.last_rev)}`;
-    button.innerHTML = `${esc(repo.name)}<span class="rev">${refLabel}</span>`;
-    button.addEventListener('click', () => {
-      if (state.repos.has(repo.name)) {
-        state.repos.delete(repo.name);
-        button.classList.remove('active');
-      } else {
-        state.repos.add(repo.name);
-        button.classList.add('active');
-      }
-      loadAll();
-    });
-    container.appendChild(button);
-  });
+  list.innerHTML = repos.map((repo) => {
+    const checked = state.repos.has(repo.name);
+    const ref = repo.provider === 'github' ? 'GitHub' : `r${num(repo.last_rev)}`;
+    return `
+      <label class="repo-picker-item">
+        <input type="checkbox" data-repo="${esc(repo.name)}"${checked ? ' checked' : ''}>
+        <span class="repo-picker-name" title="${esc(repo.url)}">${esc(repo.name)}</span>
+        <span class="repo-picker-ref">${ref}</span>
+      </label>`;
+  }).join('');
+  updateRepoPickerLabel();
+}
+
+function openRepoPicker() {
+  renderRepoPicker();
+  $('repo-picker-panel').classList.remove('hidden');
+  $('repo-picker-btn').setAttribute('aria-expanded', 'true');
+  updateRepoPickerLabel();
+  $('repo-search').focus();
+}
+
+function closeRepoPicker() {
+  $('repo-picker-panel').classList.add('hidden');
+  $('repo-picker-btn').setAttribute('aria-expanded', 'false');
+  updateRepoPickerLabel();
+}
+
+function scheduleRepoReload() {
+  clearTimeout(state.repoReloadTimer);
+  state.repoReloadTimer = setTimeout(() => loadAll(), 250);
 }
 
 function fillSelect(id, values, allLabel) {
@@ -210,6 +261,67 @@ function fillMonthSelect(months) {
 /* ---------------- 事件绑定 ---------------- */
 
 function bindEvents() {
+  $('provider-segmented').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-provider]');
+    if (!button) return;
+    state.provider = button.dataset.provider;
+    [...$('provider-segmented').children].forEach((item) => {
+      item.classList.toggle('active', item === button);
+    });
+    state.repos = new Set(visibleRepos().map((repo) => repo.name));
+    state.author = 'all';
+    state.branch = 'all';
+    state.dir = 'all';
+    $('author-select').value = 'all';
+    $('branch-select').value = 'all';
+    $('dir-select').value = 'all';
+    renderRepoPicker();
+    loadAll();
+  });
+
+  $('repo-picker-btn').addEventListener('click', (event) => {
+    event.stopPropagation();
+    if ($('repo-picker-panel').classList.contains('hidden')) openRepoPicker();
+    else closeRepoPicker();
+  });
+
+  $('repo-picker-panel').addEventListener('click', (event) => event.stopPropagation());
+
+  $('repo-search').addEventListener('input', renderRepoPicker);
+
+  $('repo-picker-list').addEventListener('change', (event) => {
+    const input = event.target.closest('input[data-repo]');
+    if (!input) return;
+    if (input.checked) state.repos.add(input.dataset.repo);
+    else state.repos.delete(input.dataset.repo);
+    updateRepoPickerLabel();
+    scheduleRepoReload();
+  });
+
+  $('repo-select-all').addEventListener('click', () => {
+    visibleRepos().forEach((repo) => state.repos.add(repo.name));
+    renderRepoPicker();
+    loadAll();
+  });
+
+  $('repo-clear').addEventListener('click', () => {
+    state.repos.clear();
+    renderRepoPicker();
+    loadAll();
+  });
+
+  $('repo-picker-close').addEventListener('click', closeRepoPicker);
+
+  document.addEventListener('click', (event) => {
+    if ($('repo-picker-panel').classList.contains('hidden')) return;
+    if (event.target.closest('.repo-picker')) return;
+    closeRepoPicker();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeRepoPicker();
+  });
+
   $('range-segmented').addEventListener('click', (event) => {
     const button = event.target.closest('button');
     if (!button) return;

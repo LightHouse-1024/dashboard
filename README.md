@@ -29,10 +29,12 @@
 ## 2. 目录结构
 
 ```
-svn-dashboard/
+dashboard/
 ├─ app.py                  Flask 页面、API、后台调度
 ├─ collector.py            SVN 采集器（元数据 + 增删行）
-├─ config.yml              仓库、认证、采集、Web 配置
+├─ deploy.ps1              Windows 一键部署脚本
+├─ config.example.yml      配置模板
+├─ config.yml              本地配置（由模板生成，不提交）
 ├─ requirements.txt        Python 依赖
 ├─ templates/index.html    看板页面
 ├─ static/app.js           前端交互与图表
@@ -69,14 +71,45 @@ git --version
 
 ## 4. 本机快速启动（Windows）
 
-### 4.1 安装依赖
+### 4.1 一键部署（推荐）
+
+仓库自带 `deploy.ps1`，会自动检查 Python、创建虚拟环境、安装依赖、生成 `config.yml` 并启动服务：
 
 ```powershell
-cd svn-dashboard
+git clone https://github.com/LightHouse-1024/dashboard.git
+cd dashboard
+.\deploy.ps1
+```
+
+首次运行会生成 `config.yml` 并退出，修改仓库地址后再次执行即可启动。常用参数：
+
+```powershell
+# 安装依赖、首次采集元数据，然后启动
+.\deploy.ps1 -Init
+
+# 只安装依赖和生成配置，不启动
+.\deploy.ps1 -InstallOnly
+
+# 不使用虚拟环境，直接用系统 Python
+.\deploy.ps1 -NoVenv
+```
+
+如果提示脚本被系统禁止运行，可用：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\deploy.ps1
+```
+
+脚本只负责本机安装与启动；作为 Windows 服务常驻、Linux 和 Docker 部署见第 7 节。
+
+### 4.2 手动安装依赖
+
+```powershell
+cd dashboard
 python -m pip install -r requirements.txt
 ```
 
-### 4.2 修改配置
+### 4.3 修改配置
 
 先复制配置模板：
 
@@ -90,7 +123,7 @@ Copy-Item config.example.yml config.yml
 - `web.port`（默认 8090）
 - 如果 SVN 需要账号，填写 `svn.username` / `svn.password`，或使用环境变量 `SVN_USERNAME` / `SVN_PASSWORD`
 
-### 4.3 首次采集元数据
+### 4.4 首次采集元数据
 
 ```powershell
 python collector.py --init
@@ -98,7 +131,7 @@ python collector.py --init
 
 该命令只采集提交记录、作者、时间、变更文件，速度快（数千个提交约几十秒）。
 
-### 4.4 启动看板
+### 4.5 启动看板
 
 ```powershell
 python app.py
@@ -111,7 +144,7 @@ python app.py
 1. 每 60 分钟做一次增量采集；
 2. 对尚未统计的提交逐个执行 `svn diff`，补齐新增/删除行，页面顶部显示进度。
 
-### 4.5 可选命令
+### 4.6 可选命令
 
 ```powershell
 # 只回填增删行（可限制本次处理数量，适合先试跑）
@@ -199,7 +232,7 @@ python collector.py --reset-lines
 
 ### 6.1 筛选栏
 
-- **仓库**：点击胶囊多选，统计范围取所选仓库
+- **仓库**：先选择平台（全部 / SVN / Git），再在下方胶囊中多选仓库；胶囊单行横向滚动，统计范围取所选仓库
 - **时间**：快捷范围（今日、本周、本月、最近30天、最近90天、今年、全部、自定义）
 - **月份**：选择某一个自然月，自动切换为整月统计；与时间快捷项互斥
 - **作者 / 分支 / 目录**：下拉单选过滤
@@ -283,10 +316,10 @@ python collector.py --reset-lines
 
 ### 7.1 内网直接部署（最简单）
 
-1. 将整个 `svn-dashboard` 目录复制到服务器（建议不复制 `data/`，首次启动重新采集；如需保留历史数据则一并复制）。
-2. 安装 Python 3.10+ 和 SVN 客户端，执行 `python -m pip install -r requirements.txt`。
+1. 将整个项目目录复制到服务器（建议不复制 `data/`，首次启动重新采集；如需保留历史数据则一并复制）。
+2. 安装 Python 3.10+ 和 SVN 客户端；在项目目录执行 `.\deploy.ps1` 自动安装依赖并启动（也可手动 `python -m pip install -r requirements.txt`）。
 3. 修改 `config.yml` 的端口等全局配置；仓库可用 `config.yml` 预置，也可启动后在前端「仓库配置」页面维护。
-4. 执行 `python collector.py --init`，再执行 `python app.py`。
+4. 首次部署可执行 `.\deploy.ps1 -Init` 完成安装、首次采集和启动（或手动 `python collector.py --init` 后 `python app.py`）。
 5. 服务器防火墙放行 8090 端口（或自定义端口），其他同事访问 `http://<服务器IP>:8090`。
 
 Windows 防火墙示例（管理员 PowerShell）：
@@ -402,6 +435,25 @@ python -c "import sqlite3; s=sqlite3.connect('data/svn_stats.db'); d=sqlite3.con
 svn add svn-dashboard
 svn propset svn:ignore "data`n__pycache__" svn-dashboard
 ```
+
+### 7.9 发布到 GitHub（可选）
+
+- 仓库已配置 `.gitignore`，默认不会提交 `config.yml`、`data/`、`*.db`、日志和压缩包
+- 建议提交：`app.py`、`collector.py`、`config.example.yml`、`requirements.txt`、`templates/`、`static/`、`deploy.ps1`、`Dockerfile`、`docker-compose.yml`、`README.md`、`LICENSE`
+- 不要提交：`config.yml`（含内网 SVN 地址、工作副本路径、可能的账号密码）、`data/svn_stats.db`（含提交人、提交备注等项目信息）
+- 新建 GitHub 仓库时不要勾选自动生成 README / .gitignore / LICENSE；内部工具建议使用私有仓库
+- 推送前先自查：`git status`、`git diff --cached`，确认没有上述敏感文件
+- 推送命令：
+
+```powershell
+git add -A
+git commit -m "feat: update dashboard"
+git branch -M main
+git remote add origin git@github.com:LightHouse-1024/dashboard.git
+git push -u origin main
+```
+
+其他人克隆后按第 4 节部署，使用自己的 `config.yml`，不会拿到你的采集数据和账号。
 
 ---
 

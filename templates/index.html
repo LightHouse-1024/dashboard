@@ -37,8 +37,28 @@
     <div class="filter-row">
       <div class="filter-group repo-group">
         <span class="filter-label">仓库</span>
-        <div class="chips" id="repo-chips">
-          <span class="muted">加载中…</span>
+        <span class="segmented small" id="provider-segmented">
+          <button data-provider="all" class="active">全部</button>
+          <button data-provider="svn">SVN</button>
+          <button data-provider="github">Git</button>
+        </span>
+        <div class="repo-picker" id="repo-picker">
+          <button type="button" class="repo-picker-btn" id="repo-picker-btn" aria-haspopup="true" aria-expanded="false">
+            <span id="repo-picker-label">加载中…</span>
+            <span class="caret">▾</span>
+          </button>
+          <div class="repo-picker-panel hidden" id="repo-picker-panel">
+            <div class="repo-picker-head">
+              <input type="search" id="repo-search" placeholder="搜索仓库">
+              <button type="button" class="ghost-btn" id="repo-select-all">全选</button>
+              <button type="button" class="ghost-btn" id="repo-clear">清空</button>
+            </div>
+            <div class="repo-picker-list" id="repo-picker-list"></div>
+            <div class="repo-picker-foot">
+              <span class="muted" id="repo-picker-count"></span>
+              <button type="button" class="ghost-btn" id="repo-picker-close">完成</button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

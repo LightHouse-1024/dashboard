@@ -1045,8 +1045,18 @@ class Collector:
             git_dir = self.git_root / f"{repo_id}.git"
             self._update(message=f"同步 GitHub 仓库 {name}")
             self.git.ensure_repo(repo["url"], git_dir)
-        branch = self.git.resolve_branch(git_dir, repo.get("branch"))
-        head_sha = self.git.head_sha(git_dir, branch)
+        try:
+            branch = self.git.resolve_branch(git_dir, repo.get("branch"))
+            head_sha = self.git.head_sha(git_dir, branch)
+        except GitError as exc:
+            message = str(exc)
+            if "does not have any commits" in message or "unknown revision" in message or "not a git repository" in message:
+                self.db.save_github_revisions(
+                    repo_id, [], int(repo.get("last_rev") or 0), None, self._now()
+                )
+                self._update(message=f"{name} 暂无有效提交")
+                return
+            raise
         last_sha = repo.get("last_external_id")
         since = last_sha if last_sha and self.git.has_commit(git_dir, last_sha) else None
         if since is None and self.db.revision_count(repo_id) > 0:

@@ -65,6 +65,11 @@ def build_filters(tz):
         conditions.append("r.name IN (%s)" % ",".join(["?"] * len(repos)))
         params.extend(repos)
 
+    provider = (args.get("provider") or "").strip().lower()
+    if provider in ("svn", "github"):
+        conditions.append("r.provider = ?")
+        params.append(provider)
+
     author = (args.get("author") or "").strip()
     if author and author != "all":
         conditions.append("v.author = ?")
