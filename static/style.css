@@ -834,6 +834,18 @@ a.ghost-btn { text-decoration: none; display: inline-flex; align-items: center; 
 }
 .table-actions .ghost-btn.danger { color: var(--red); border-color: transparent; }
 .table-actions .ghost-btn.danger:hover { background: var(--red-soft); border-color: transparent; }
+.discover-roots {
+  margin: 2px 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+.discover-check { width: 36px; }
+.discover-check input { accent-color: var(--accent); }
+tr.discover-existing { opacity: 0.55; }
+tr.discover-existing:hover { opacity: 0.8; }
+#discover-panel .url-cell { max-width: 320px; }
 .ghost-btn.danger { color: var(--red); border-color: #fecaca; }
 .ghost-btn.danger:hover { background: var(--red-soft); border-color: #fca5a5; color: var(--red); }
 .toast {

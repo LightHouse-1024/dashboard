@@ -58,6 +58,12 @@ web:
   page_size: 20
   properties_cache_minutes: 60
 
+# 本地仓库自动发现：前端「同步本地仓库」会扫描这些目录
+# roots 留空时，自动使用已配置仓库的上级目录（例如 SVN 工作副本所在目录、本地 Git 仓库所在目录）
+discover:
+  roots: []
+  max_depth: 3
+
 # 仓库列表：首次启动时导入数据库，之后在前端「仓库配置」页面维护
 repos:
   - name: project-a

@@ -33,6 +33,7 @@
       <div class="repo-toolbar">
         <span class="hint" id="repo-summary"></span>
         <button class="ghost-btn" id="refresh-repos">刷新</button>
+        <button class="ghost-btn" id="sync-repos">同步本地仓库</button>
         <button class="primary-btn" id="add-repo">新增仓库</button>
       </div>
     </div>
@@ -53,6 +54,35 @@
           <tr><td colspan="7" class="empty">正在加载仓库…</td></tr>
         </tbody>
       </table>
+    </div>
+  </section>
+
+  <section class="panel repo-form hidden" id="discover-panel">
+    <div class="card-head">
+      <h2>同步本地仓库</h2>
+      <span class="hint" id="discover-hint">正在扫描本机 SVN / Git 仓库…</span>
+    </div>
+    <div class="discover-roots" id="discover-roots"></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="discover-check"><input type="checkbox" id="discover-all" title="全选可导入仓库"></th>
+            <th>名称</th>
+            <th>类型</th>
+            <th>地址</th>
+            <th>本地路径</th>
+            <th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="discover-body">
+          <tr><td colspan="6" class="empty">正在扫描…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="form-actions">
+      <button type="button" class="ghost-btn" id="discover-cancel">取消</button>
+      <button type="button" class="primary-btn" id="discover-import" disabled>导入选中</button>
     </div>
   </section>
 

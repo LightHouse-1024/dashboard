@@ -21,6 +21,7 @@
 - 手动刷新采集、采集进度与增删行覆盖率展示
 - 只读的「仓库属性」页面：查看各仓库/目录的 `svn:ignore`、`svn:global-ignores` 等属性，支持搜索和复制
 - 前端「仓库配置」页面：新增、编辑、测试连接、停用仓库，停用后可选择清理历史数据
+- 一键扫描并同步本机 SVN 工作副本和 Git 仓库，确认后批量导入
 - GitHub 风格「提交活跃度」热力图：按年切换，颜色深浅表示每天提交数
 - 支持 SVN 与 GitHub 仓库混合统计：GitHub 使用本地 bare clone + `git log` 采集，默认分支、公开仓库
 
@@ -33,6 +34,7 @@ dashboard/
 ├─ app.py                  Flask 页面、API、后台调度
 ├─ collector.py            SVN 采集器（元数据 + 增删行）
 ├─ deploy.ps1              Windows 一键部署脚本
+├─ start.bat               Windows 一键启动脚本
 ├─ config.example.yml      配置模板
 ├─ config.yml              本地配置（由模板生成，不提交）
 ├─ requirements.txt        Python 依赖
@@ -101,6 +103,17 @@ powershell -ExecutionPolicy Bypass -File .\deploy.ps1
 ```
 
 脚本只负责本机安装与启动；作为 Windows 服务常驻、Linux 和 Docker 部署见第 7 节。
+
+首次部署完成后，日常启动直接双击 `start.bat`，或执行：
+
+```powershell
+.\start.bat
+
+# 不自动打开浏览器（服务器、计划任务等场景）
+.\start.bat -NoBrowser
+```
+
+`start.bat` 会自动使用 `.venv`（如果存在）、读取 `config.yml` 中的端口，并在检测到服务已运行时直接打开页面，不会重复启动。
 
 ### 4.2 手动安装依赖
 
@@ -183,6 +196,8 @@ python collector.py --reset-lines
 | `web.page_size` | 提交明细分页大小 | 20 |
 | `web.properties_cache_minutes` | 仓库属性页面缓存时间（分钟） | 60 |
 | `repos` | 仓库列表：`name` + `url`，`provider`（svn/github），GitHub 可选 `branch`；SVN 可选 `working_copy` | 按配置 |
+| `discover.roots` | 「同步本地仓库」扫描的目录；留空时使用已配置仓库的上级目录 | 空 |
+| `discover.max_depth` | 扫描最大目录深度 | 3 |
 
 修改 `config.yml` 后需要重启服务。采集进度保存在数据库里，重启不会丢失。
 
@@ -278,6 +293,8 @@ python collector.py --reset-lines
 点击看板右上角「仓库配置」进入：
 
 - 新增仓库：名称、类型（SVN / GitHub）、仓库地址、默认分支（GitHub）、可选工作副本路径（SVN）、是否启用
+- **同步本地仓库**：点击后扫描本机目录，自动列出发现的 SVN 工作副本和 Git 仓库，已存在的仓库会标记并跳过，勾选后一次导入
+- 扫描目录优先使用 `config.yml` 的 `discover.roots`；留空时自动使用已配置仓库的上级目录，例如 SVN 工作副本目录和本地 Git 仓库目录
 - 支持「测试连接」，SVN 读取最新版本号，GitHub 读取默认分支和最新提交
 - 编辑仓库名称、类型、地址、分支、工作副本、启用状态
 - 仓库已有统计数据时不能直接修改地址、类型或分支，需要新建仓库或先清理数据
@@ -285,7 +302,7 @@ python collector.py --reset-lines
 - 清理数据：仅停用后提供，会删除该仓库全部提交与行数统计，不可恢复
 - 保存后会触发一次采集
 
-注意：该页面没有登录鉴权，请仅在内网使用，或通过 Nginx Basic Auth 限制访问。
+注意：该页面没有登录鉴权，请仅在内网使用，或通过 Nginx Basic Auth 限制访问。「同步本地仓库」会读取服务器本机目录，不要在公网暴露此页面。
 
 ### 6.8 提交活跃度热力图
 

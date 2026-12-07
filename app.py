@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
+import subprocess
 import time
+from xml.etree import ElementTree as ET
 
 from flask import Flask, jsonify, render_template, request
 
@@ -109,6 +113,290 @@ def build_filters(tz):
     where = " AND ".join(conditions) if conditions else "1=1"
     range_info = {"preset": preset, "start": start, "end": end, "month": month}
     return where, params, range_info
+
+
+DISCOVER_SKIP_DIRS = {
+    ".git",
+    ".svn",
+    ".hg",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".idea",
+    ".vscode",
+}
+
+
+def _run_command(cmd: list[str], cwd: Path, timeout: int = 15) -> str | None:
+    """执行本地命令并返回标准输出，失败时返回 None。"""
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    try:
+        result = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            env=env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return (result.stdout or "").strip()
+
+
+def _path_key(value: str | None) -> str:
+    return (value or "").replace("\\", "/").rstrip("/").lower()
+
+
+def _svn_info(directory: Path) -> tuple[str | None, int | None]:
+    """一次 svn info 读取工作副本 URL 和版本号。"""
+    raw = _run_command(["svn", "info", "--xml"], directory)
+    if not raw:
+        return None, None
+    try:
+        entry = ET.fromstring(raw.encode("utf-8")).find("entry")
+    except (ET.ParseError, ValueError):
+        return None, None
+    if entry is None:
+        return None, None
+    url = entry.findtext("url")
+    rev_raw = entry.get("revision")
+    return url, int(rev_raw) if rev_raw and rev_raw.isdigit() else None
+
+
+def _resolve_dir(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+        if not path.is_absolute() or not path.is_dir():
+            return None
+        return str(path.resolve())
+    except OSError:
+        return None
+
+
+def _discover_roots(config: dict, repos: list[dict]) -> list[str]:
+    """扫描目录：优先用配置，其次用已配置仓库的上级目录。"""
+    roots: list[str] = []
+    seen: set[str] = set()
+
+    def add(value: str | None) -> None:
+        resolved = _resolve_dir(value)
+        if not resolved:
+            return
+        key = _path_key(resolved)
+        if key not in seen:
+            seen.add(key)
+            roots.append(resolved)
+
+    discover_cfg = config.get("discover") or {}
+    configured_roots = discover_cfg.get("roots") or []
+    if isinstance(configured_roots, str):
+        configured_roots = [configured_roots]
+    for root in configured_roots:
+        add(str(root))
+
+    for repo in repos:
+        if repo.get("working_copy"):
+            add(str(Path(repo["working_copy"]).expanduser().parent))
+        url = (repo.get("url") or "").strip()
+        if repo.get("provider") == "github" and url and "://" not in url and not url.startswith("git@"):
+            add(str(Path(url).expanduser().parent))
+    return roots
+
+
+def discover_local_repos(config: dict, db: Database) -> dict:
+    """扫描本机目录，返回发现的 SVN 工作副本和 Git 仓库。"""
+    repos = db.list_repos()
+    roots = _discover_roots(config, repos)
+    discover_cfg = config.get("discover") or {}
+    try:
+        max_depth = int(discover_cfg.get("max_depth") or 3)
+    except (TypeError, ValueError):
+        max_depth = 3
+    max_depth = max(1, min(max_depth, 6))
+    app_key = _path_key(str(Path(__file__).resolve().parent))
+
+    existing_urls: set[str] = set()
+    existing_paths: set[str] = set()
+    used_names: set[str] = set()
+    for repo in repos:
+        url = (repo.get("url") or "").strip().rstrip("/")
+        if url and ("://" in url or url.startswith("git@")):
+            existing_urls.add(url.lower())
+        if repo.get("working_copy"):
+            existing_paths.add(_path_key(repo["working_copy"]))
+        if repo.get("provider") == "github" and url and "://" not in url and not url.startswith("git@"):
+            existing_paths.add(_path_key(url))
+        used_names.add((repo.get("name") or "").lower())
+
+    candidates: list[tuple[str, Path, str, str]] = []
+    discovered: set[str] = set()
+    visited = 0
+    truncated = False
+
+    def scan(directory: Path, depth: int) -> None:
+        nonlocal visited, truncated
+        if truncated:
+            return
+        try:
+            resolved = str(directory.resolve())
+        except OSError:
+            return
+        key = _path_key(resolved)
+        if key in discovered:
+            return
+        discovered.add(key)
+        visited += 1
+        if visited > 20000:
+            truncated = True
+            return
+
+        try:
+            is_svn = (directory / ".svn").is_dir()
+            git_marker = directory / ".git"
+            is_git = git_marker.is_dir() or git_marker.is_file()
+        except OSError:
+            return
+
+        if is_svn:
+            candidates.append(("svn", directory, resolved, key))
+            return
+
+        if is_git:
+            candidates.append(("github", directory, resolved, key))
+            return
+
+        if depth >= max_depth:
+            return
+        try:
+            with os.scandir(directory) as entries:
+                children = sorted(entries, key=lambda entry: entry.name.lower())
+        except OSError:
+            return
+        for entry in children:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            name = entry.name
+            if name.startswith(".") or name.lower() in DISCOVER_SKIP_DIRS:
+                continue
+            child = Path(entry.path)
+            if _path_key(str(child)) == app_key:
+                continue
+            scan(child, depth + 1)
+
+    for root in roots:
+        scan(Path(root), 0)
+
+    def build_item(candidate: tuple[str, Path, str, str]) -> dict:
+        provider, directory, resolved, key = candidate
+        if provider == "svn":
+            url, rev = _svn_info(directory)
+            return {
+                "key": f"svn:{key}",
+                "name": directory.name or "repository",
+                "dir_name": directory.name or "repository",
+                "provider": "svn",
+                "url": url or "",
+                "working_copy": resolved,
+                "branch": None,
+                "path": resolved,
+                "last_rev": rev,
+                "exists": False,
+                "existing_name": None,
+                "error": None if url else "无法读取 SVN 地址（svn info 失败）",
+            }
+        url = _run_command(["git", "-C", resolved, "remote", "get-url", "origin"], directory)
+        branch = _run_command(
+            ["git", "-C", resolved, "rev-parse", "--abbrev-ref", "HEAD"], directory
+        )
+        if branch == "HEAD":
+            branch = ""
+        return {
+            "key": f"github:{key}",
+            "name": directory.name or "repository",
+            "dir_name": directory.name or "repository",
+            "provider": "github",
+            "url": (url or "").rstrip("/") or resolved,
+            "working_copy": None,
+            "branch": branch or None,
+            "path": resolved,
+            "last_rev": None,
+            "exists": False,
+            "existing_name": None,
+            "error": None,
+        }
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        items = list(pool.map(build_item, candidates))
+
+    # 同一个仓库的多个工作副本只保留一个（优先保留先扫描到的路径）
+    unique_items: list[dict] = []
+    seen_repo_keys: set[str] = set()
+    for item in items:
+        url_key = (item["url"] or "").strip().rstrip("/").lower()
+        if url_key and ("://" in url_key or url_key.startswith("git@")):
+            dedupe_key = f"url:{url_key}"
+        else:
+            dedupe_key = f"path:{_path_key(item['path'])}"
+        if dedupe_key in seen_repo_keys:
+            continue
+        seen_repo_keys.add(dedupe_key)
+        unique_items.append(item)
+    items = unique_items
+
+    for item in items:
+        url_key = (item["url"] or "").strip().rstrip("/").lower()
+        path_key = _path_key(item["path"])
+        match = None
+        if url_key and url_key in existing_urls:
+            match = next(
+                (
+                    repo
+                    for repo in repos
+                    if (repo.get("url") or "").strip().rstrip("/").lower() == url_key
+                ),
+                None,
+            )
+        if match is None and path_key in existing_paths:
+            match = next(
+                (
+                    repo
+                    for repo in repos
+                    if _path_key(repo.get("working_copy")) == path_key
+                    or _path_key(repo.get("url")) == path_key
+                ),
+                None,
+            )
+        if match:
+            item["exists"] = True
+            item["existing_name"] = match.get("name")
+            item["name"] = match.get("name") or item["name"]
+        else:
+            base = item["dir_name"]
+            name = base
+            index = 2
+            while name.lower() in used_names:
+                name = f"{base}-{index}"
+                index += 1
+            item["name"] = name
+            used_names.add(name.lower())
+
+    items.sort(key=lambda item: (item["provider"] != "svn", item["name"].lower()))
+    return {"items": items, "roots": roots, "scanned": visited, "truncated": truncated}
 
 
 def create_app() -> Flask:
@@ -298,6 +586,47 @@ def create_app() -> Flask:
         if enabled:
             collector.request_refresh()
         return jsonify({"repo": db.get_repo(repo_id=repo_id)}), 201
+
+    @app.post("/api/repos/discover")
+    def api_discover_repos():
+        try:
+            return jsonify(discover_local_repos(config, db))
+        except Exception as exc:
+            return jsonify({"error": f"扫描本地仓库失败：{exc}"}), 500
+
+    @app.post("/api/repos/import")
+    def api_import_repos():
+        payload = request.get_json(silent=True) or {}
+        items = payload.get("items")
+        if not isinstance(items, list) or not items:
+            return jsonify({"error": "没有需要导入的仓库"}), 400
+        added: list[str] = []
+        skipped: list[dict] = []
+        for raw in items[:200]:
+            if not isinstance(raw, dict):
+                continue
+            name = str(raw.get("name") or "").strip()
+            url = str(raw.get("url") or "").strip().rstrip("/")
+            provider = str(raw.get("provider") or "svn").strip().lower()
+            working_copy = str(raw.get("working_copy") or "").strip() or None
+            branch = str(raw.get("branch") or "").strip() or None
+            if provider == "github":
+                working_copy = None
+            error = validate_repo(name, url, working_copy, provider)
+            if error:
+                skipped.append({"name": name, "reason": error})
+                continue
+            try:
+                repo_id = db.create_repo(
+                    name, url, working_copy, 1, provider=provider, branch=branch
+                )
+            except sqlite3.IntegrityError:
+                skipped.append({"name": name, "reason": "仓库名称已存在"})
+                continue
+            added.append(db.get_repo(repo_id=repo_id)["name"])
+        if added:
+            collector.request_refresh()
+        return jsonify({"added": added, "skipped": skipped})
 
     @app.put("/api/repos/<int:repo_id>")
     def api_update_repo(repo_id: int):

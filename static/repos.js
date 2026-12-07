@@ -1,6 +1,9 @@
 const state = {
   repos: [],
   editingId: null,
+  discoverItems: [],
+  discoverSelected: new Set(),
+  discoverRoots: [],
 };
 
 const $ = (id) => document.getElementById(id);
@@ -11,9 +14,9 @@ function esc(value) {
   }[ch]));
 }
 
-async function api(url, options = {}) {
+async function api(url, { timeout = 20000, ...options } = {}) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20000);
+  const timer = setTimeout(() => controller.abort(), timeout);
   try {
     const response = await fetch(url, {
       ...options,
@@ -58,10 +61,22 @@ document.addEventListener('DOMContentLoaded', () => {
 function bindEvents() {
   $('add-repo').addEventListener('click', () => openForm(null));
   $('refresh-repos').addEventListener('click', loadRepos);
+  $('sync-repos').addEventListener('click', syncLocalRepos);
+  $('discover-cancel').addEventListener('click', closeDiscover);
+  $('discover-all').addEventListener('change', toggleDiscoverAll);
+  $('discover-import').addEventListener('click', importDiscovered);
   $('cancel-form').addEventListener('click', closeForm);
   $('repo-form').addEventListener('submit', saveRepo);
   $('test-repo').addEventListener('click', testConnection);
   $('f-provider').addEventListener('change', toggleProviderFields);
+
+  $('discover-body').addEventListener('change', (event) => {
+    const input = event.target.closest('input[data-key]');
+    if (!input) return;
+    if (input.checked) state.discoverSelected.add(input.dataset.key);
+    else state.discoverSelected.delete(input.dataset.key);
+    updateDiscoverControls();
+  });
 
   $('repo-body').addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-action]');
@@ -139,6 +154,134 @@ function renderRepos() {
         <td><div class="table-actions">${actions}</div></td>
       </tr>`;
   }).join('');
+}
+
+async function syncLocalRepos() {
+  const button = $('sync-repos');
+  button.disabled = true;
+  button.textContent = '扫描中…';
+  $('discover-panel').classList.remove('hidden');
+  $('discover-body').innerHTML = '<tr><td colspan="6" class="empty">正在扫描本机目录…</td></tr>';
+  $('discover-roots').textContent = '';
+  $('discover-hint').textContent = '正在扫描…';
+  $('discover-import').disabled = true;
+  $('discover-import').textContent = '导入选中';
+  try {
+    const data = await api('/api/repos/discover', { method: 'POST', timeout: 120000 });
+    state.discoverItems = data.items || [];
+    state.discoverRoots = data.roots || [];
+    const importable = state.discoverItems.filter((item) => !item.exists && !item.error);
+    state.discoverSelected = new Set(importable.map((item) => item.key));
+    renderDiscover();
+    $('discover-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    $('discover-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(error.message)}</td></tr>`;
+    $('discover-hint').textContent = '扫描失败';
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+    button.textContent = '同步本地仓库';
+  }
+}
+
+function renderDiscover() {
+  const items = state.discoverItems;
+  $('discover-roots').textContent = state.discoverRoots.length
+    ? `扫描目录：${state.discoverRoots.join('；')}`
+    : '';
+  const tbody = $('discover-body');
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">没有发现本地 SVN 或 Git 仓库，可在 config.yml 的 discover.roots 中添加扫描目录</td></tr>';
+    updateDiscoverControls();
+    return;
+  }
+  tbody.innerHTML = items.map((item) => {
+    const selectable = !item.exists && !item.error;
+    const checked = selectable && state.discoverSelected.has(item.key);
+    const providerTag = item.provider === 'github'
+      ? '<span class="repo-tag">Git</span>'
+      : '<span class="repo-tag">SVN</span>';
+    const status = item.error
+      ? `<span class="badge failed" title="${esc(item.error)}">读取失败</span>`
+      : item.exists
+        ? '<span class="badge">已存在</span>'
+        : '<span class="badge done">可导入</span>';
+    return `
+      <tr class="${selectable ? '' : 'discover-existing'}">
+        <td class="discover-check"><input type="checkbox" data-key="${esc(item.key)}"${checked ? ' checked' : ''}${selectable ? '' : ' disabled'}></td>
+        <td class="author-name">${esc(item.name)}</td>
+        <td>${providerTag}</td>
+        <td class="url-cell" title="${esc(item.url)}">${esc(item.url || '—')}</td>
+        <td class="url-cell" title="${esc(item.path)}">${esc(item.path)}</td>
+        <td>${status}</td>
+      </tr>`;
+  }).join('');
+  updateDiscoverControls();
+}
+
+function updateDiscoverControls() {
+  const importable = state.discoverItems.filter((item) => !item.exists && !item.error);
+  const selected = importable.filter((item) => state.discoverSelected.has(item.key)).length;
+  const existing = state.discoverItems.filter((item) => item.exists).length;
+  const errors = state.discoverItems.filter((item) => item.error).length;
+  if (state.discoverItems.length) {
+    $('discover-hint').textContent = `发现 ${state.discoverItems.length} 个：${importable.length} 个可导入，${existing} 个已存在${errors ? `，${errors} 个读取失败` : ''}`;
+  } else {
+    $('discover-hint').textContent = '没有发现本地仓库';
+  }
+  const allBox = $('discover-all');
+  allBox.checked = importable.length > 0 && selected === importable.length;
+  allBox.indeterminate = selected > 0 && selected < importable.length;
+  const button = $('discover-import');
+  button.disabled = selected === 0;
+  button.textContent = selected ? `导入选中（${selected}）` : '导入选中';
+}
+
+function toggleDiscoverAll() {
+  const importable = state.discoverItems.filter((item) => !item.exists && !item.error);
+  state.discoverSelected = $('discover-all').checked
+    ? new Set(importable.map((item) => item.key))
+    : new Set();
+  renderDiscover();
+}
+
+function closeDiscover() {
+  $('discover-panel').classList.add('hidden');
+  state.discoverItems = [];
+  state.discoverSelected = new Set();
+  state.discoverRoots = [];
+}
+
+async function importDiscovered() {
+  const items = state.discoverItems.filter((item) => state.discoverSelected.has(item.key));
+  if (!items.length) return;
+  const button = $('discover-import');
+  button.disabled = true;
+  button.textContent = '导入中…';
+  try {
+    const payload = items.map(({ name, url, provider, working_copy, branch }) => ({
+      name, url, provider, working_copy, branch,
+    }));
+    const result = await api('/api/repos/import', {
+      method: 'POST',
+      timeout: 120000,
+      body: JSON.stringify({ items: payload }),
+    });
+    const added = (result.added || []).length;
+    const skipped = (result.skipped || []).length;
+    if (added) {
+      toast(`已导入 ${added} 个仓库${skipped ? `，跳过 ${skipped} 个` : ''}`);
+      closeDiscover();
+      await loadRepos();
+      return;
+    }
+    toast(skipped ? `没有新增仓库，跳过 ${skipped} 个` : '没有可导入的仓库', true);
+  } catch (error) {
+    toast(error.message, true);
+  } finally {
+    button.disabled = false;
+    updateDiscoverControls();
+  }
 }
 
 function openForm(repo) {
