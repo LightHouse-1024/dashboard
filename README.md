@@ -432,6 +432,7 @@ python -c "import sqlite3; s=sqlite3.connect('data/svn_stats.db'); d=sqlite3.con
 
 ```powershell
 # 在 SVN 工作副本中新增项目目录时，注意排除运行数据
+# 下面的 svn-dashboard 按实际目录名修改（从 GitHub 克隆时通常为 dashboard）
 svn add svn-dashboard
 svn propset svn:ignore "data`n__pycache__" svn-dashboard
 ```
@@ -524,6 +525,12 @@ git push -u origin main
 - GitHub 首次 clone 需要 Git 和额外磁盘空间，大仓库会比较慢
 - 无用户认证，默认面向内网
 - Flask 开发服务器并发能力有限，正式多人使用建议按第 9 节工程化改造
+
+---
+
+## 11. 许可证
+
+本项目采用 [Apache License 2.0](LICENSE)。
 
 ---
 
