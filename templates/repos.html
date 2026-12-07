@@ -42,7 +42,7 @@
           <tr>
             <th>名称</th>
             <th>仓库 URL</th>
-            <th>工作副本</th>
+            <th>工作副本 / 分支</th>
             <th>状态</th>
             <th class="num">提交数</th>
             <th>最后采集</th>
@@ -63,13 +63,22 @@
     </div>
     <form id="repo-form">
       <div class="form-grid">
+        <label class="form-field">仓库类型
+          <select id="f-provider">
+            <option value="svn">SVN</option>
+            <option value="github">GitHub</option>
+          </select>
+        </label>
         <label class="form-field">仓库名称
           <input type="text" id="f-name" placeholder="例如 project-a" required>
         </label>
-        <label class="form-field">仓库 URL
-          <input type="text" id="f-url" placeholder="https://svn.example.com/svn/project" required>
+        <label class="form-field">仓库地址
+          <input type="text" id="f-url" placeholder="SVN URL 或 Git clone 地址" required>
         </label>
-        <label class="form-field">工作副本路径（可选）
+        <label class="form-field" id="branch-field">默认分支（GitHub 可选）
+          <input type="text" id="f-branch" placeholder="留空自动识别，例如 main">
+        </label>
+        <label class="form-field" id="wc-field">工作副本路径（SVN 可选）
           <input type="text" id="f-working-copy" placeholder="C:/work/project，留空则从 SVN 服务器读取属性">
         </label>
         <label class="form-field checkbox-field">

@@ -37,13 +37,13 @@ document.addEventListener('DOMContentLoaded', () => {
 async function init() {
   try {
     const data = await getJSON('/api/filters');
-    state.repos = data.repos || [];
+    state.repos = (data.repos || []).filter((repo) => repo.provider !== 'github');
     renderRepoChips();
     if (state.repos.length) {
       selectRepo(state.repos[0].name);
     } else {
-      $('prop-meta').textContent = '配置中暂无仓库';
-      $('repo-chips').innerHTML = '<span class="muted">配置中暂无仓库</span>';
+      $('prop-meta').textContent = '暂无 SVN 仓库可查看属性';
+      $('repo-chips').innerHTML = '<span class="muted">暂无 SVN 仓库</span>';
     }
   } catch (error) {
     showError(error);

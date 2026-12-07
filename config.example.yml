@@ -10,6 +10,11 @@ svn:
   password: ""
   timeout_seconds: 600
 
+git:
+  binary: git
+  # 首次 clone / fetch 的超时时间
+  timeout_seconds: 1800
+
 collect:
   interval_minutes: 60
   metadata: true
@@ -57,6 +62,12 @@ web:
 repos:
   - name: project-a
     url: https://svn.example.com/svn/project-a
+    provider: svn
     # working_copy: C:/work/project-a
   - name: project-b
     url: svn://svn.example.com/project-b
+    provider: svn
+  - name: github-project
+    url: https://github.com/owner/repo.git
+    provider: github
+    # branch: main

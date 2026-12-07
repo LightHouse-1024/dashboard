@@ -151,7 +151,8 @@ function renderRepoChips(repos) {
     button.className = state.repos.has(repo.name) ? 'chip active' : 'chip';
     button.dataset.repo = repo.name;
     button.title = repo.url;
-    button.innerHTML = `${esc(repo.name)}<span class="rev">r${num(repo.last_rev)}</span>`;
+    const refLabel = repo.provider === 'github' ? 'GitHub' : `r${num(repo.last_rev)}`;
+    button.innerHTML = `${esc(repo.name)}<span class="rev">${refLabel}</span>`;
     button.addEventListener('click', () => {
       if (state.repos.has(repo.name)) {
         state.repos.delete(repo.name);
@@ -883,10 +884,13 @@ function renderCommits(data) {
     const [badgeClass, badgeText] = badgeMap[row.line_status] || ['pending', row.line_status || '未知'];
     const added = row.added == null ? '—' : num(row.added);
     const deleted = row.deleted == null ? '—' : num(row.deleted);
+    const version = row.provider === 'github' && row.external_id
+      ? row.external_id.slice(0, 7)
+      : `r${num(row.rev)}`;
     return `
       <tr>
         <td><span class="repo-tag">${esc(row.repo)}</span></td>
-        <td>r${num(row.rev)}</td>
+        <td>${esc(version)}</td>
         <td>${esc(row.author)}</td>
         <td>${esc((row.date || '').slice(0, 16))}</td>
         <td class="msg" title="${esc(row.message)}">${esc(row.message || '')}</td>

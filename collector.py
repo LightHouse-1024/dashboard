@@ -17,6 +17,7 @@ import argparse
 import fnmatch
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -43,6 +44,9 @@ CREATE TABLE IF NOT EXISTS repositories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT UNIQUE NOT NULL,
     url TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT 'svn',
+    branch TEXT,
+    last_external_id TEXT,
     last_rev INTEGER NOT NULL DEFAULT 0,
     last_collected_at TEXT,
     working_copy TEXT,
@@ -53,6 +57,7 @@ CREATE TABLE IF NOT EXISTS repositories (
 CREATE TABLE IF NOT EXISTS revisions (
     repo_id INTEGER NOT NULL,
     rev INTEGER NOT NULL,
+    external_id TEXT,
     author TEXT,
     commit_date TEXT,
     message TEXT,
@@ -300,27 +305,49 @@ class Database:
                 )
             if "updated_at" not in columns:
                 conn.execute("ALTER TABLE repositories ADD COLUMN updated_at TEXT")
+            if "provider" not in columns:
+                conn.execute(
+                    "ALTER TABLE repositories ADD COLUMN provider TEXT NOT NULL DEFAULT 'svn'"
+                )
+            if "branch" not in columns:
+                conn.execute("ALTER TABLE repositories ADD COLUMN branch TEXT")
+            if "last_external_id" not in columns:
+                conn.execute("ALTER TABLE repositories ADD COLUMN last_external_id TEXT")
+            revision_columns = {
+                row["name"] for row in conn.execute("PRAGMA table_info(revisions)").fetchall()
+            }
+            if "external_id" not in revision_columns:
+                conn.execute("ALTER TABLE revisions ADD COLUMN external_id TEXT")
 
     def upsert_repo(
-        self, name: str, url: str, working_copy: str | None = None, enabled: int = 1
+        self,
+        name: str,
+        url: str,
+        working_copy: str | None = None,
+        enabled: int = 1,
+        provider: str = "svn",
+        branch: str | None = None,
     ) -> dict:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with closing(self.connect()) as conn, conn:
             conn.execute(
                 """
-                INSERT INTO repositories(name, url, working_copy, enabled, updated_at)
-                VALUES(?, ?, ?, ?, ?)
+                INSERT INTO repositories(name, url, working_copy, enabled, provider, branch, updated_at)
+                VALUES(?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     url=excluded.url,
                     working_copy=COALESCE(excluded.working_copy, repositories.working_copy),
                     enabled=excluded.enabled,
+                    provider=excluded.provider,
+                    branch=COALESCE(excluded.branch, repositories.branch),
                     updated_at=excluded.updated_at
                 """,
-                (name, url, working_copy, enabled, now),
+                (name, url, working_copy, enabled, provider, branch, now),
             )
             row = conn.execute(
                 """
-                SELECT id, name, url, working_copy, enabled, last_rev, last_collected_at
+                SELECT id, name, url, provider, branch, last_external_id,
+                       working_copy, enabled, last_rev, last_collected_at
                 FROM repositories WHERE name=?
                 """,
                 (name,),
@@ -329,8 +356,8 @@ class Database:
 
     def list_repos(self, enabled_only: bool = False) -> list[dict]:
         sql = (
-            "SELECT id, name, url, working_copy, enabled, last_rev, last_collected_at "
-            "FROM repositories"
+            "SELECT id, name, url, provider, branch, last_external_id, working_copy, "
+            "enabled, last_rev, last_collected_at FROM repositories"
         )
         if enabled_only:
             sql += " WHERE enabled=1"
@@ -342,8 +369,9 @@ class Database:
         with closing(self.connect()) as conn:
             rows = conn.execute(
                 """
-                SELECT r.id, r.name, r.url, r.working_copy, r.enabled,
-                       r.last_rev, r.last_collected_at, COUNT(v.rev) AS revisions
+                SELECT r.id, r.name, r.url, r.provider, r.branch, r.last_external_id,
+                       r.working_copy, r.enabled, r.last_rev, r.last_collected_at,
+                       COUNT(v.rev) AS revisions
                 FROM repositories r
                 LEFT JOIN revisions v ON v.repo_id = r.id
                 GROUP BY r.id
@@ -369,22 +397,29 @@ class Database:
         if not conditions:
             return None
         sql = (
-            "SELECT id, name, url, working_copy, enabled, last_rev, last_collected_at "
-            "FROM repositories WHERE " + " AND ".join(conditions)
+            "SELECT id, name, url, provider, branch, last_external_id, working_copy, "
+            "enabled, last_rev, last_collected_at FROM repositories WHERE "
+            + " AND ".join(conditions)
         )
         with closing(self.connect()) as conn:
             row = conn.execute(sql, params).fetchone()
             return dict(row) if row else None
 
     def create_repo(
-        self, name: str, url: str, working_copy: str | None = None, enabled: int = 1
+        self,
+        name: str,
+        url: str,
+        working_copy: str | None = None,
+        enabled: int = 1,
+        provider: str = "svn",
+        branch: str | None = None,
     ) -> int:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with closing(self.connect()) as conn, conn:
             cursor = conn.execute(
-                "INSERT INTO repositories(name, url, working_copy, enabled, updated_at) "
-                "VALUES(?, ?, ?, ?, ?)",
-                (name, url, working_copy, enabled, now),
+                "INSERT INTO repositories(name, url, working_copy, enabled, provider, branch, updated_at) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                (name, url, working_copy, enabled, provider, branch, now),
             )
             return int(cursor.lastrowid)
 
@@ -395,13 +430,15 @@ class Database:
         url: str,
         working_copy: str | None,
         enabled: int,
+        provider: str = "svn",
+        branch: str | None = None,
     ) -> None:
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
         with closing(self.connect()) as conn, conn:
             conn.execute(
-                "UPDATE repositories SET name=?, url=?, working_copy=?, enabled=?, updated_at=? "
-                "WHERE id=?",
-                (name, url, working_copy, enabled, now, repo_id),
+                "UPDATE repositories SET name=?, url=?, working_copy=?, enabled=?, "
+                "provider=?, branch=?, updated_at=? WHERE id=?",
+                (name, url, working_copy, enabled, provider, branch, now, repo_id),
             )
 
     def set_repo_enabled(self, repo_id: int, enabled: int) -> None:
@@ -424,6 +461,80 @@ class Database:
             conn.execute("DELETE FROM revision_paths WHERE repo_id=?", (repo_id,))
             conn.execute("DELETE FROM revisions WHERE repo_id=?", (repo_id,))
             conn.execute("DELETE FROM repositories WHERE id=?", (repo_id,))
+
+    def purge_revisions(self, repo_id: int) -> None:
+        with closing(self.connect()) as conn, conn:
+            conn.execute("DELETE FROM revision_paths WHERE repo_id=?", (repo_id,))
+            conn.execute("DELETE FROM revisions WHERE repo_id=?", (repo_id,))
+
+    def max_rev(self, repo_id: int) -> int:
+        with closing(self.connect()) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(rev), 0) AS max_rev FROM revisions WHERE repo_id=?",
+                (repo_id,),
+            ).fetchone()
+            return int(row["max_rev"] or 0)
+
+    def save_github_revisions(
+        self,
+        repo_id: int,
+        entries: list[dict],
+        last_rev: int,
+        last_external_id: str | None,
+        collected_at: str,
+    ) -> None:
+        if entries:
+            with closing(self.connect()) as conn, conn:
+                conn.executemany(
+                    """
+                    INSERT OR REPLACE INTO revisions(
+                        repo_id, rev, external_id, author, commit_date, message,
+                        files_changed, branch, top_dir, added_lines, deleted_lines, line_status
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'done')
+                    """,
+                    [
+                        (
+                            repo_id,
+                            item["rev"],
+                            item["external_id"],
+                            item["author"],
+                            item["date"],
+                            item["message"],
+                            item["files_changed"],
+                            item["branch"],
+                            item["top_dir"],
+                            item["added_lines"],
+                            item["deleted_lines"],
+                        )
+                        for item in entries
+                    ],
+                )
+                for item in entries:
+                    conn.execute(
+                        "DELETE FROM revision_paths WHERE repo_id=? AND rev=?",
+                        (repo_id, item["rev"]),
+                    )
+                    conn.executemany(
+                        "INSERT OR IGNORE INTO revision_paths(repo_id, rev, path, action, kind, branch, top_dir) "
+                        "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        [
+                            (
+                                repo_id,
+                                item["rev"],
+                                path,
+                                "M",
+                                "file",
+                                item["branch"],
+                                item["top_dir"],
+                            )
+                            for path in item["paths"]
+                        ],
+                    )
+        with closing(self.connect()) as conn, conn:
+            conn.execute(
+                "UPDATE repositories SET last_rev=?, last_external_id=?, last_collected_at=? WHERE id=?",
+                (last_rev, last_external_id, collected_at, repo_id),
+            )
 
     def set_repo_last_rev(self, repo_id: int, last_rev: int) -> None:
         with closing(self.connect()) as conn, conn:
@@ -556,8 +667,8 @@ class Database:
     def repo_states(self) -> list[dict]:
         with closing(self.connect()) as conn:
             rows = conn.execute(
-                "SELECT id, name, url, working_copy, enabled, last_rev, last_collected_at "
-                "FROM repositories ORDER BY name"
+                "SELECT id, name, url, provider, branch, last_external_id, working_copy, "
+                "enabled, last_rev, last_collected_at FROM repositories ORDER BY name"
             ).fetchall()
             return [dict(row) for row in rows]
 
@@ -594,7 +705,9 @@ def bootstrap_repositories(db: Database, config: dict) -> int:
         if not name or not url:
             continue
         working_copy = str(repo.get("working_copy") or "").strip() or None
-        db.upsert_repo(name, url, working_copy, enabled=1)
+        provider = str(repo.get("provider") or "svn").strip().lower()
+        branch = str(repo.get("branch") or "").strip() or None
+        db.upsert_repo(name, url, working_copy, enabled=1, provider=provider, branch=branch)
         imported += 1
     db.set_meta("repo_config_seeded", "1")
     return imported
@@ -691,12 +804,90 @@ class SVNClient:
         return targets
 
 
+class GitError(RuntimeError):
+    pass
+
+
+class GitClient:
+    """本地 bare clone + git log --numstat，用于 GitHub 公开仓库统计。"""
+
+    def __init__(self, config: dict):
+        git_cfg = config.get("git") or {}
+        self.binary = git_cfg.get("binary") or "git"
+        self.timeout = int(git_cfg.get("timeout_seconds") or 1800)
+
+    def _run(self, args: list[str], timeout: int | None = None) -> bytes:
+        cmd = [self.binary] + args
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        try:
+            proc = subprocess.run(
+                cmd, capture_output=True, timeout=timeout or self.timeout, env=env
+            )
+        except FileNotFoundError as exc:
+            raise GitError("找不到 git 命令，请确认已安装 Git 并加入 PATH") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"git 命令超时（{timeout or self.timeout} 秒）：{' '.join(args)}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace").strip()
+            raise GitError(f"git 执行失败（退出码 {proc.returncode}）：{detail or ' '.join(cmd)}")
+        return proc.stdout
+
+    def ensure_repo(self, url: str, path: Path) -> None:
+        if (path / "HEAD").exists():
+            self._run(
+                ["-C", str(path), "fetch", "--prune", "origin", "+refs/heads/*:refs/heads/*"]
+            )
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._run(["clone", "--bare", "--no-tags", url, str(path)])
+
+    def resolve_branch(self, path: Path, branch: str | None = None) -> str:
+        if branch:
+            return branch
+        out = self._run(["-C", str(path), "symbolic-ref", "--short", "HEAD"])
+        return out.decode("utf-8", "ignore").strip() or "main"
+
+    def head_sha(self, path: Path, branch: str) -> str:
+        out = self._run(["-C", str(path), "rev-parse", branch])
+        return out.decode("ascii", "ignore").strip()
+
+    def has_commit(self, path: Path, sha: str) -> bool:
+        try:
+            self._run(["-C", str(path), "cat-file", "-e", f"{sha}^{{commit}}"])
+            return True
+        except GitError:
+            return False
+
+    def log(self, path: Path, branch: str, since_sha: str | None = None) -> bytes:
+        revision_range = f"{since_sha}..{branch}" if since_sha else branch
+        return self._run(
+            [
+                "-C",
+                str(path),
+                "-c",
+                "core.quotePath=false",
+                "log",
+                revision_range,
+                "--no-merges",
+                "--numstat",
+                "--date=iso-strict",
+                "--pretty=format:%x1e%H%x1f%an%x1f%ae%x1f%aI%x1f%s",
+            ]
+        )
+
+    def ls_remote(self, url: str) -> str:
+        out = self._run(["ls-remote", "--symref", url, "HEAD"], timeout=60)
+        return out.decode("utf-8", "replace")
+
+
 class Collector:
     def __init__(self, config: dict, db: Database, tz):
         self.config = config
         self.db = db
         self.tz = tz
         self.client = SVNClient(config)
+        self.git = GitClient(config)
+        self.git_root = BASE_DIR / "data" / "git"
         self.collect_cfg = config.get("collect") or {}
         self.line_cfg = self.collect_cfg.get("line_stats") or {}
         self.exclude_paths = [str(p).lower() for p in (self.line_cfg.get("exclude_paths") or [])]
@@ -796,27 +987,101 @@ class Collector:
             if self._stop.is_set():
                 return
             name = repo["name"]
-            url = repo["url"]
             self._update(current_repo=name, message=f"读取 {name} 的提交记录")
             try:
-                row = self.db.upsert_repo(name, url)
-                last_rev = int(row.get("last_rev") or 0)
-                head = self.client.head_rev(url)
-                new_last = last_rev
-                if head > last_rev:
-                    root = self.client.log_xml(url, last_rev + 1)
-                    entries = self._parse_log(root)
-                    if entries:
-                        self.db.save_revisions(row["id"], entries)
-                        new_last = max(item["rev"] for item in entries)
-                    self._update(message=f"{name} 新增 {len(entries)} 个提交")
-                self.db.set_repo_state(row["id"], new_last, self._now())
+                if (repo.get("provider") or "svn").lower() == "github":
+                    self._collect_github_repo(repo)
+                else:
+                    self._collect_svn_repo(repo)
             except Exception as exc:
                 errors.append(f"{name}: {exc}")
                 self._update(last_error="; ".join(errors))
             self._update(metadata_done=index)
         if errors:
             self._update(message=f"元数据采集完成，{len(errors)} 个仓库失败")
+
+    def _collect_svn_repo(self, repo: dict) -> None:
+        name = repo["name"]
+        url = repo["url"]
+        row = self.db.upsert_repo(name, url)
+        last_rev = int(row.get("last_rev") or 0)
+        head = self.client.head_rev(url)
+        new_last = last_rev
+        if head > last_rev:
+            root = self.client.log_xml(url, last_rev + 1)
+            entries = self._parse_log(root)
+            if entries:
+                self.db.save_revisions(row["id"], entries)
+                new_last = max(item["rev"] for item in entries)
+            self._update(message=f"{name} 新增 {len(entries)} 个提交")
+        self.db.set_repo_state(row["id"], new_last, self._now())
+
+    def _collect_github_repo(self, repo: dict) -> None:
+        repo_id = int(repo["id"])
+        name = repo["name"]
+        git_dir = self.git_root / f"{repo_id}.git"
+        self._update(message=f"同步 GitHub 仓库 {name}")
+        self.git.ensure_repo(repo["url"], git_dir)
+        branch = self.git.resolve_branch(git_dir, repo.get("branch"))
+        head_sha = self.git.head_sha(git_dir, branch)
+        last_sha = repo.get("last_external_id")
+        since = last_sha if last_sha and self.git.has_commit(git_dir, last_sha) else None
+        if since is None and self.db.revision_count(repo_id) > 0:
+            self.db.purge_revisions(repo_id)
+        raw = self.git.log(git_dir, branch, since)
+        entries = self._parse_git_log(raw, branch, self.db.max_rev(repo_id))
+        last_rev = max((item["rev"] for item in entries), default=self.db.max_rev(repo_id))
+        self.db.save_github_revisions(repo_id, entries, last_rev, head_sha, self._now())
+        self._update(message=f"{name} 新增 {len(entries)} 个 GitHub 提交")
+
+    def _parse_git_log(self, raw: bytes, branch: str, max_rev: int) -> list[dict]:
+        text = raw.decode("utf-8", "replace")
+        entries: list[dict] = []
+        for record in text.split("\x1e"):
+            if not record.strip():
+                continue
+            lines = record.splitlines()
+            header = lines[0].split("\x1f")
+            if len(header) < 5:
+                continue
+            sha, author, email, date_raw, subject = header[:5]
+            added = 0
+            deleted = 0
+            paths: list[str] = []
+            for line in lines[1:]:
+                parts = line.split("\t")
+                if len(parts) < 3:
+                    continue
+                added_raw, deleted_raw, path = parts[0], parts[1], "\t".join(parts[2:]).strip()
+                if not path or should_exclude(path, self.exclude_paths, self.exclude_exts):
+                    continue
+                try:
+                    added_value = int(added_raw)
+                    deleted_value = int(deleted_raw)
+                except ValueError:
+                    continue
+                added += added_value
+                deleted += deleted_value
+                paths.append(path)
+            dir_counter = Counter(detect_top_dir(path) for path in paths)
+            entries.append(
+                {
+                    "external_id": sha,
+                    "author": author or email or "(未知)",
+                    "date": parse_local_date(date_raw, self.tz),
+                    "message": subject,
+                    "files_changed": len(paths),
+                    "branch": branch,
+                    "top_dir": dir_counter.most_common(1)[0][0] if dir_counter else "(根目录)",
+                    "added_lines": added,
+                    "deleted_lines": deleted,
+                    "paths": paths,
+                }
+            )
+        entries.sort(key=lambda item: item["date"])
+        for index, item in enumerate(entries):
+            item["rev"] = max_rev + index + 1
+        return entries
 
     def _parse_log(self, root: ET.Element) -> list[dict]:
         entries: list[dict] = []
@@ -926,6 +1191,11 @@ class Collector:
             lines_failed=coverage["failed"],
             message=f"增删行统计 {coverage['done']}/{coverage['total']}",
         )
+
+    def reset_git_clone(self, repo_id: int) -> None:
+        path = self.git_root / f"{repo_id}.git"
+        if path.exists():
+            shutil.rmtree(path, ignore_errors=True)
 
     def source_for(self, url: str) -> str:
         """属性读取优先使用配置的本地工作副本，路径不存在时回退到仓库 URL。"""

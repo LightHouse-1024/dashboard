@@ -189,6 +189,11 @@ def create_app() -> Flask:
         name = (request.args.get("repo") or "").strip()
         if not name:
             return jsonify({"error": "缺少 repo 参数"}), 400
+        repo_meta = query_one("SELECT provider FROM repositories WHERE name=?", [name])
+        if not repo_meta:
+            return jsonify({"error": "仓库不存在"}), 404
+        if repo_meta.get("provider") == "github":
+            return jsonify({"error": "GitHub 仓库不支持 SVN 属性"}), 400
         try:
             data = get_repo_properties(name, request.args.get("refresh") == "1")
         except Exception as exc:
@@ -214,33 +219,57 @@ def create_app() -> Flask:
         if repo.get("url"):
             db.delete_meta(f"ignore_rules:{repo['url']}")
 
-    def read_repo_form(existing: dict | None = None) -> tuple[str, str, str | None, int]:
+    def read_repo_form(
+        existing: dict | None = None,
+    ) -> tuple[str, str, str | None, int, str, str | None]:
         payload = request.get_json(silent=True) or {}
         name = str(payload.get("name", existing["name"] if existing else "")).strip()
         url = str(payload.get("url", existing["url"] if existing else "")).strip().rstrip("/")
+        provider = str(
+            payload.get("provider", existing.get("provider", "svn") if existing else "svn")
+        ).strip().lower()
+        branch_raw = payload.get("branch", existing.get("branch", "") if existing else "")
+        branch = str(branch_raw or "").strip() or None
         working_copy_raw = (
             payload.get("working_copy", existing.get("working_copy") if existing else "") or ""
         )
         working_copy = str(working_copy_raw).strip() or None
+        if provider == "github":
+            working_copy = None
         enabled_raw = payload.get("enabled", existing.get("enabled", 1) if existing else 1)
         enabled = 1 if enabled_raw else 0
-        return name, url, working_copy, enabled
+        return name, url, working_copy, enabled, provider, branch
 
     def validate_repo(
-        name: str, url: str, working_copy: str | None, repo_id: int | None = None
+        name: str,
+        url: str,
+        working_copy: str | None,
+        provider: str = "svn",
+        repo_id: int | None = None,
     ) -> str | None:
         if not name:
             return "仓库名称不能为空"
-        if not url or "://" not in url:
-            return "仓库 URL 格式不正确"
+        if provider not in ("svn", "github"):
+            return "仓库类型不正确"
+        if provider == "github":
+            if not (
+                url.startswith("git@")
+                or url.startswith("http://")
+                or url.startswith("https://")
+                or url.startswith("ssh://")
+            ):
+                return "GitHub 仓库请填写 Git clone 地址"
+        else:
+            if not url or "://" not in url:
+                return "仓库 URL 格式不正确"
+            if working_copy and not Path(working_copy).expanduser().exists():
+                return "工作副本路径不存在"
         same_name = db.get_repo(name=name)
         if same_name and same_name["id"] != repo_id:
             return "仓库名称已存在"
         same_url = db.get_repo(url=url)
         if same_url and same_url["id"] != repo_id:
             return "该仓库 URL 已存在"
-        if working_copy and not Path(working_copy).expanduser().exists():
-            return "工作副本路径不存在"
         return None
 
     @app.get("/api/repos")
@@ -249,12 +278,14 @@ def create_app() -> Flask:
 
     @app.post("/api/repos")
     def api_create_repo():
-        name, url, working_copy, enabled = read_repo_form()
-        error = validate_repo(name, url, working_copy)
+        name, url, working_copy, enabled, provider, branch = read_repo_form()
+        error = validate_repo(name, url, working_copy, provider)
         if error:
             return jsonify({"error": error}), 400
         try:
-            repo_id = db.create_repo(name, url, working_copy, enabled)
+            repo_id = db.create_repo(
+                name, url, working_copy, enabled, provider=provider, branch=branch
+            )
         except sqlite3.IntegrityError:
             return jsonify({"error": "仓库名称已存在"}), 409
         if enabled:
@@ -266,18 +297,29 @@ def create_app() -> Flask:
         existing = db.get_repo(repo_id=repo_id)
         if not existing:
             return jsonify({"error": "仓库不存在"}), 404
-        name, url, working_copy, enabled = read_repo_form(existing)
-        error = validate_repo(name, url, working_copy, repo_id)
+        name, url, working_copy, enabled, provider, branch = read_repo_form(existing)
+        error = validate_repo(name, url, working_copy, provider, repo_id)
         if error:
             return jsonify({"error": error}), 400
-        if url != existing["url"] and db.revision_count(repo_id) > 0:
+        source_changed = url != existing["url"] or provider != existing["provider"]
+        branch_changed = provider == "github" and (branch or "") != (existing.get("branch") or "")
+        if (source_changed or branch_changed) and db.revision_count(repo_id) > 0:
             return jsonify(
-                {"error": "该仓库已有统计数据，不能直接修改 URL；请新建仓库或先清理数据"}
+                {"error": "该仓库已有统计数据，不能直接修改地址、类型或分支；请新建仓库或先清理数据"}
             ), 409
 
-        db.update_repo(repo_id, name, url, working_copy, enabled)
-        if url != existing["url"]:
+        db.update_repo(
+            repo_id,
+            name,
+            url,
+            working_copy,
+            enabled,
+            provider=provider,
+            branch=branch,
+        )
+        if source_changed:
             db.set_repo_last_rev(repo_id, 0)
+            collector.reset_git_clone(repo_id)
         clear_repo_caches(existing)
         clear_repo_caches({"url": url, "working_copy": working_copy})
         if enabled:
@@ -302,10 +344,23 @@ def create_app() -> Flask:
             return jsonify({"error": "仓库不存在"}), 404
         if request.args.get("purge") == "1":
             clear_repo_caches(repo)
+            collector.reset_git_clone(repo_id)
             db.purge_repo(repo_id)
             return jsonify({"purged": True})
         db.set_repo_enabled(repo_id, 0)
         return jsonify({"disabled": True, "repo": db.get_repo(repo_id=repo_id)})
+
+    def git_connection_info(url: str) -> dict:
+        output = collector.git.ls_remote(url)
+        branch = ""
+        head_sha = ""
+        for line in output.splitlines():
+            parts = line.split()
+            if line.startswith("ref: ") and len(parts) >= 2:
+                branch = parts[1].replace("refs/heads/", "")
+            elif len(parts) >= 2 and parts[1] == "HEAD":
+                head_sha = parts[0]
+        return {"provider": "github", "branch": branch, "head_sha": head_sha}
 
     @app.post("/api/repos/<int:repo_id>/test")
     def api_test_repo(repo_id: int):
@@ -313,24 +368,35 @@ def create_app() -> Flask:
         if not repo:
             return jsonify({"error": "仓库不存在"}), 404
         try:
-            head_rev = collector.client.head_rev(repo["url"], timeout=20)
+            if repo.get("provider") == "github":
+                data = git_connection_info(repo["url"])
+            else:
+                head_rev = collector.client.head_rev(repo["url"], timeout=20)
+                data = {"provider": "svn", "head_rev": head_rev}
         except Exception as exc:
             return jsonify({"error": str(exc)}), 502
-        return jsonify(
-            {"head_rev": head_rev, "last_rev": repo["last_rev"], "url": repo["url"]}
-        )
+        data.update({"last_rev": repo["last_rev"], "url": repo["url"]})
+        return jsonify(data)
 
     @app.post("/api/repos/test")
     def api_test_repo_url():
         payload = request.get_json(silent=True) or {}
         url = str(payload.get("url") or "").strip().rstrip("/")
-        if not url or "://" not in url:
-            return jsonify({"error": "仓库 URL 格式不正确"}), 400
+        provider = str(payload.get("provider") or "svn").strip().lower()
+        if not url:
+            return jsonify({"error": "仓库地址不能为空"}), 400
         try:
-            head_rev = collector.client.head_rev(url, timeout=20)
+            if provider == "github":
+                data = git_connection_info(url)
+            else:
+                if "://" not in url:
+                    return jsonify({"error": "仓库 URL 格式不正确"}), 400
+                head_rev = collector.client.head_rev(url, timeout=20)
+                data = {"provider": "svn", "head_rev": head_rev}
         except Exception as exc:
             return jsonify({"error": str(exc)}), 502
-        return jsonify({"head_rev": head_rev, "url": url})
+        data["url"] = url
+        return jsonify(data)
 
     @app.get("/api/filters")
     def api_filters():
@@ -570,7 +636,9 @@ def create_app() -> Flask:
         items = query_all(
             f"""
             SELECT r.name AS repo,
+                   r.provider AS provider,
                    v.rev AS rev,
+                   v.external_id AS external_id,
                    v.author AS author,
                    v.commit_date AS date,
                    v.message AS message,

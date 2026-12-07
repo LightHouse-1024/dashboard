@@ -61,6 +61,7 @@ function bindEvents() {
   $('cancel-form').addEventListener('click', closeForm);
   $('repo-form').addEventListener('submit', saveRepo);
   $('test-repo').addEventListener('click', testConnection);
+  $('f-provider').addEventListener('change', toggleProviderFields);
 
   $('repo-body').addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-action]');
@@ -109,6 +110,16 @@ function renderRepos() {
   }
   tbody.innerHTML = state.repos.map((repo) => {
     const enabled = Number(repo.enabled) === 1;
+    const provider = repo.provider === 'github' ? 'github' : 'svn';
+    const providerTag = provider === 'github'
+      ? '<span class="repo-tag">GitHub</span>'
+      : '<span class="repo-tag">SVN</span>';
+    const location = provider === 'github'
+      ? (repo.branch ? `分支：${esc(repo.branch)}` : '自动识别分支')
+      : (repo.working_copy ? esc(repo.working_copy) : '—');
+    const lastRef = provider === 'github' && repo.last_external_id
+      ? repo.last_external_id.slice(0, 7)
+      : `r${Number(repo.last_rev || 0)}`;
     const actions = [
       `<button class="ghost-btn" data-action="edit" data-id="${repo.id}">编辑</button>`,
       `<button class="ghost-btn" data-action="test" data-id="${repo.id}">测试</button>`,
@@ -119,12 +130,12 @@ function renderRepos() {
     ].join('');
     return `
       <tr>
-        <td class="author-name">${esc(repo.name)}</td>
+        <td class="author-name">${esc(repo.name)} ${providerTag}</td>
         <td class="url-cell" title="${esc(repo.url)}">${esc(repo.url)}</td>
-        <td class="url-cell" title="${esc(repo.working_copy || '')}">${repo.working_copy ? esc(repo.working_copy) : '—'}</td>
+        <td class="url-cell" title="${esc(repo.working_copy || repo.branch || '')}">${location}</td>
         <td><span class="badge ${enabled ? 'done' : 'pending'}">${enabled ? '启用' : '停用'}</span></td>
         <td class="num">${Number(repo.revisions || 0).toLocaleString('zh-CN')}</td>
-        <td>${repo.last_collected_at ? esc(repo.last_collected_at) : '未采集'}<span class="muted"> · r${Number(repo.last_rev || 0)}</span></td>
+        <td>${repo.last_collected_at ? esc(repo.last_collected_at) : '未采集'}<span class="muted"> · ${lastRef}</span></td>
         <td><div class="table-actions">${actions}</div></td>
       </tr>`;
   }).join('');
@@ -133,15 +144,24 @@ function renderRepos() {
 function openForm(repo) {
   state.editingId = repo ? Number(repo.id) : null;
   $('repo-form-title').textContent = repo ? `编辑仓库 · ${repo.name}` : '新增仓库';
+  $('f-provider').value = repo && repo.provider === 'github' ? 'github' : 'svn';
   $('f-name').value = repo ? repo.name : '';
   $('f-url').value = repo ? repo.url : '';
+  $('f-branch').value = repo && repo.branch ? repo.branch : '';
   $('f-working-copy').value = repo && repo.working_copy ? repo.working_copy : '';
   $('f-enabled').checked = repo ? Number(repo.enabled) === 1 : true;
   $('form-error').classList.add('hidden');
   $('test-result').classList.add('hidden');
   $('repo-form-panel').classList.remove('hidden');
+  toggleProviderFields();
   $('repo-form-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   $('f-name').focus();
+}
+
+function toggleProviderFields() {
+  const isGithub = $('f-provider').value === 'github';
+  $('branch-field').classList.toggle('hidden', !isGithub);
+  $('wc-field').classList.toggle('hidden', isGithub);
 }
 
 function closeForm() {
@@ -176,6 +196,8 @@ async function saveRepo(event) {
   const payload = {
     name,
     url,
+    provider: $('f-provider').value,
+    branch: $('f-branch').value.trim() || null,
     working_copy: workingCopy || null,
     enabled: $('f-enabled').checked ? 1 : 0,
   };
@@ -204,8 +226,9 @@ async function saveRepo(event) {
 
 async function testConnection() {
   const url = $('f-url').value.trim();
+  const provider = $('f-provider').value;
   if (!url) {
-    showFormError('请先填写仓库 URL');
+    showFormError('请先填写仓库地址');
     return;
   }
   const button = $('test-repo');
@@ -215,9 +238,9 @@ async function testConnection() {
   try {
     const data = await api('/api/repos/test', {
       method: 'POST',
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, provider }),
     });
-    showTestResult(`连接成功，服务器最新版本 r${Number(data.head_rev).toLocaleString('zh-CN')}`);
+    showTestResult(testSuccessText(data));
   } catch (error) {
     showTestResult(error.message, true);
   } finally {
@@ -226,13 +249,21 @@ async function testConnection() {
   }
 }
 
+function testSuccessText(data) {
+  if (data.provider === 'github') {
+    const sha = data.head_sha ? data.head_sha.slice(0, 7) : '—';
+    return `连接成功，分支 ${data.branch || '默认'}，最新提交 ${sha}`;
+  }
+  return `连接成功，服务器最新版本 r${Number(data.head_rev).toLocaleString('zh-CN')}`;
+}
+
 async function testExistingRepo(repo, button) {
   const original = button.textContent;
   button.disabled = true;
   button.textContent = '测试中…';
   try {
     const data = await api(`/api/repos/${repo.id}/test`, { method: 'POST' });
-    toast(`连接成功，${repo.name} 最新版本 r${Number(data.head_rev).toLocaleString('zh-CN')}`);
+    toast(`连接成功，${repo.name}：${testSuccessText(data).replace('连接成功，', '')}`);
   } catch (error) {
     toast(error.message, true);
   } finally {
