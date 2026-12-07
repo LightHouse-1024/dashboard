@@ -24,8 +24,8 @@ Python 3.10+、Flask、SQLite、Chart.js（本地文件，无需联网）。
 需要 Python 3.10+ 和 SVN 命令行；统计 Git 仓库时还需要 Git。
 
 ```powershell
-git clone https://github.com/LightHouse-1024/dashboard.git
-cd dashboard
+git clone https://github.com/LightHouse-1024/dashboard_SVN_GIT.git
+cd dashboard_SVN_GIT
 .\deploy.ps1
 ```
 
