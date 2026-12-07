@@ -156,14 +156,97 @@ h1 { margin: 0; font-size: 22px; letter-spacing: 0.2px; }
 
 /* 筛选 */
 .filters { padding: 16px 18px; margin-bottom: 18px; }
-.filter-row { display: flex; gap: 18px; align-items: flex-start; }
+.filter-row { display: flex; gap: 18px; align-items: flex-start; min-width: 0; }
 .filter-row + .filter-row { margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
 .filter-row.split { justify-content: space-between; flex-wrap: wrap; }
-.filter-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.filter-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.filter-row > .repo-group { flex: 1 1 100%; min-width: 0; }
 .filter-label { color: var(--muted); font-size: 13px; flex: none; }
 .muted { color: var(--muted); }
 
-.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.repo-picker { position: relative; }
+.repo-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line);
+  background: #fff;
+  color: #374151;
+  padding: 7px 12px;
+  border-radius: 9px;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1.2;
+}
+.repo-picker-btn:hover,
+.repo-picker-btn.active { border-color: #c7d2fe; color: var(--accent); }
+.repo-picker-btn .caret { color: var(--muted); font-size: 10px; }
+.repo-picker-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  width: 340px;
+  max-width: calc(100vw - 48px);
+  padding: 10px;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 16px 40px rgba(15, 23, 42, 0.14);
+}
+.repo-picker-head { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.repo-picker-head input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 9px;
+  font-size: 12px;
+  color: var(--text);
+  outline: none;
+}
+.repo-picker-head input:focus { border-color: #a5b4fc; box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12); }
+.repo-picker-head .ghost-btn { padding: 5px 9px; font-size: 12px; }
+.repo-picker-list {
+  max-height: 300px;
+  overflow-y: auto;
+  margin: 0 -4px;
+  padding: 0 4px;
+  scrollbar-width: thin;
+}
+.repo-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #374151;
+}
+.repo-picker-item:hover { background: #f5f7ff; }
+.repo-picker-item input { accent-color: var(--accent); margin: 0; }
+.repo-picker-name {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repo-picker-ref { flex: none; color: var(--muted); font-size: 11px; }
+.repo-picker-empty { padding: 18px 0; text-align: center; color: var(--muted); font-size: 12px; }
+.repo-picker-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+  font-size: 12px;
+}
+.repo-picker-foot .ghost-btn { padding: 5px 12px; font-size: 12px; }
 .chip {
   border: 1px solid var(--line);
   background: #f9fafb;
@@ -733,8 +816,24 @@ a.ghost-btn { text-decoration: none; display: inline-flex; align-items: center; 
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.table-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.table-actions .ghost-btn { padding: 4px 10px; font-size: 12px; }
+.repo-panel th:last-child,
+.repo-panel td:last-child { white-space: nowrap; }
+.table-actions { display: flex; gap: 2px; flex-wrap: nowrap; align-items: center; }
+.table-actions .ghost-btn {
+  padding: 4px 8px;
+  font-size: 12px;
+  border-color: transparent;
+  background: transparent;
+  color: #475569;
+  white-space: nowrap;
+}
+.table-actions .ghost-btn:hover {
+  background: #eef2ff;
+  border-color: transparent;
+  color: var(--accent);
+}
+.table-actions .ghost-btn.danger { color: var(--red); border-color: transparent; }
+.table-actions .ghost-btn.danger:hover { background: var(--red-soft); border-color: transparent; }
 .ghost-btn.danger { color: var(--red); border-color: #fecaca; }
 .ghost-btn.danger:hover { background: var(--red-soft); border-color: #fca5a5; color: var(--red); }
 .toast {

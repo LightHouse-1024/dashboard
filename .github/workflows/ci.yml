@@ -22,4 +22,7 @@ jobs:
       - name: Compile Python
         run: python -m compileall -q app.py collector.py
       - name: Check frontend syntax
-        run: node --check static/app.js static/properties.js static/repos.js
+        run: |
+          for file in static/app.js static/properties.js static/repos.js; do
+            node --check "$file"
+          done
