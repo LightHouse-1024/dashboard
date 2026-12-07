@@ -252,13 +252,15 @@ def create_app() -> Flask:
         if provider not in ("svn", "github"):
             return "仓库类型不正确"
         if provider == "github":
-            if not (
+            is_remote = (
                 url.startswith("git@")
                 or url.startswith("http://")
                 or url.startswith("https://")
                 or url.startswith("ssh://")
-            ):
-                return "GitHub 仓库请填写 Git clone 地址"
+            )
+            is_local = bool(url) and Path(url).expanduser().exists()
+            if not (is_remote or is_local):
+                return "GitHub / Git 仓库请填写 clone 地址或本地仓库路径"
         else:
             if not url or "://" not in url:
                 return "仓库 URL 格式不正确"
