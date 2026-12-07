@@ -1,0 +1,33 @@
+# 本地配置（含仓库地址、工作副本路径等）
+config.yml
+
+# 采集数据
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 日志与临时文件
+*.log
+*.zip
+*.tar.gz
+
+# IDE / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# 交接包
+svn-dashboard-handover*.zip

@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SVN 代码统计看板</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">SVN</div>
+      <div>
+        <h1>SVN 代码统计看板</h1>
+        <p class="subtitle">多仓库提交、增删行与活跃度一览</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <div class="status" id="collector-status">
+        <span class="dot" id="status-dot"></span>
+        <span id="status-text">等待采集</span>
+      </div>
+      <a class="ghost-btn" href="/repos">仓库配置</a>
+      <a class="ghost-btn" href="/properties">仓库属性</a>
+      <button class="primary-btn" id="refresh-btn">刷新数据</button>
+    </div>
+  </header>
+
+  <section class="coverage-bar" id="coverage-bar">
+    <div class="coverage-text" id="coverage-text">增删行统计准备中…</div>
+    <div class="progress"><div class="progress-fill" id="coverage-fill"></div></div>
+  </section>
+
+  <section class="panel filters">
+    <div class="filter-row">
+      <div class="filter-group repo-group">
+        <span class="filter-label">仓库</span>
+        <div class="chips" id="repo-chips">
+          <span class="muted">加载中…</span>
+        </div>
+      </div>
+    </div>
+    <div class="filter-row split">
+      <div class="filter-group">
+        <span class="filter-label">时间</span>
+        <div class="segmented" id="range-segmented">
+          <button data-range="today">今日</button>
+          <button data-range="week">本周</button>
+          <button data-range="month">本月</button>
+          <button data-range="30d">最近30天</button>
+          <button data-range="90d">最近90天</button>
+          <button data-range="year">今年</button>
+          <button data-range="all" class="active">全部</button>
+          <button data-range="custom">自定义</button>
+        </div>
+        <div class="custom-range hidden" id="custom-range">
+          <input type="date" id="start-date">
+          <span class="muted">至</span>
+          <input type="date" id="end-date">
+          <button class="ghost-btn" id="apply-range">应用</button>
+        </div>
+      </div>
+      <div class="filter-group inputs">
+        <label>月份
+          <select id="month-select"><option value="">全部月份</option></select>
+        </label>
+        <label>作者
+          <select id="author-select"><option value="all">全部作者</option></select>
+        </label>
+        <label>分支
+          <select id="branch-select"><option value="all">全部分支</option></select>
+        </label>
+        <label>目录
+          <select id="dir-select"><option value="all">全部目录</option></select>
+        </label>
+        <label>粒度
+          <span class="segmented small" id="granularity-segmented">
+            <button data-gran="day">日</button>
+            <button data-gran="week" class="active">周</button>
+            <button data-gran="month">月</button>
+          </span>
+        </label>
+      </div>
+    </div>
+  </section>
+
+  <section class="kpis">
+    <div class="panel kpi">
+      <span class="kpi-label">提交次数</span>
+      <strong class="kpi-value" id="kpi-commits">0</strong>
+      <span class="kpi-foot">当前筛选范围</span>
+    </div>
+    <div class="panel kpi">
+      <span class="kpi-label">新增行数</span>
+      <strong class="kpi-value added" id="kpi-added">0</strong>
+      <span class="kpi-foot">按已统计版本汇总</span>
+    </div>
+    <div class="panel kpi">
+      <span class="kpi-label">删除行数</span>
+      <strong class="kpi-value deleted" id="kpi-deleted">0</strong>
+      <span class="kpi-foot">按已统计版本汇总</span>
+    </div>
+    <div class="panel kpi">
+      <span class="kpi-label">变更文件</span>
+      <strong class="kpi-value" id="kpi-files">0</strong>
+      <span class="kpi-foot">变更路径总数</span>
+    </div>
+    <div class="panel kpi">
+      <span class="kpi-label">参与作者</span>
+      <strong class="kpi-value" id="kpi-authors">0</strong>
+      <span class="kpi-foot">去重人数</span>
+    </div>
+  </section>
+
+  <section class="charts">
+    <div class="panel chart-card wide">
+      <div class="card-head">
+        <h2>提交与增删行趋势</h2>
+        <span class="hint">删除行以负值展示</span>
+      </div>
+      <div class="chart-wrap tall"><canvas id="trend-chart"></canvas></div>
+    </div>
+    <div class="panel chart-card">
+      <div class="card-head">
+        <h2>作者排行</h2>
+        <span class="hint">按提交次数</span>
+      </div>
+      <div class="chart-wrap"><canvas id="author-chart"></canvas></div>
+    </div>
+    <div class="panel chart-card">
+      <div class="card-head">
+        <h2>分支分布</h2>
+        <span class="hint">按提交次数</span>
+      </div>
+      <div class="chart-wrap"><canvas id="branch-chart"></canvas></div>
+    </div>
+    <div class="panel chart-card">
+      <div class="card-head">
+        <h2>目录活跃度 Top15</h2>
+        <span class="hint">按提交次数</span>
+      </div>
+      <div class="chart-wrap"><canvas id="dir-chart"></canvas></div>
+    </div>
+  </section>
+
+  <section class="panel heatmap-panel">
+    <div class="heatmap-header">
+      <div class="heatmap-title">
+        <h2>提交活跃度</h2>
+        <p class="hint" id="heatmap-summary">按年统计，不受上方月份和时间范围影响</p>
+      </div>
+      <div class="heatmap-years" id="heatmap-years"></div>
+    </div>
+    <div class="heatmap-body">
+      <div class="heatmap-scroll">
+        <div class="heatmap-layout" id="heatmap-layout"></div>
+      </div>
+      <aside class="heatmap-stats" id="heatmap-stats"></aside>
+    </div>
+    <div class="heatmap-footer">
+      <span class="hint">鼠标悬停查看当天提交数</span>
+      <div class="heatmap-legend">
+        <span>少</span>
+        <span class="heatmap-cell level0"></span>
+        <span class="heatmap-cell level1"></span>
+        <span class="heatmap-cell level2"></span>
+        <span class="heatmap-cell level3"></span>
+        <span class="heatmap-cell level4"></span>
+        <span>多</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel table-card author-card">
+    <div class="card-head">
+      <h2>作者工作量统计</h2>
+      <span class="hint">多项目时显示各项目的提交数与新增/删除行；点击表头可排序</span>
+    </div>
+    <div class="table-wrap">
+      <table id="author-table">
+        <thead id="author-head">
+          <tr>
+            <th class="rank-col">#</th>
+            <th>作者</th>
+            <th class="num sortable active" data-key="commits">总提交数<span class="arrow">↓</span></th>
+            <th class="num sortable" data-key="added">新增行<span class="arrow"></span></th>
+            <th class="num sortable" data-key="deleted">删除行<span class="arrow"></span></th>
+            <th class="num sortable" data-key="total">影响行数<span class="arrow"></span></th>
+            <th class="num sortable" data-key="files">变更文件<span class="arrow"></span></th>
+            <th class="num sortable" data-key="active_days">活跃天数<span class="arrow"></span></th>
+            <th>最近提交</th>
+          </tr>
+        </thead>
+        <tbody id="author-body">
+          <tr><td colspan="9" class="empty">正在加载作者数据…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel table-card">
+    <div class="card-head">
+      <h2>提交明细</h2>
+      <div class="table-tools">
+        <input type="search" id="search-input" placeholder="搜索作者 / 备注 / 版本号">
+        <span class="hint" id="table-total"></span>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>仓库</th>
+            <th>版本</th>
+            <th>作者</th>
+            <th>提交时间</th>
+            <th>说明</th>
+            <th class="num">文件</th>
+            <th class="num">新增</th>
+            <th class="num">删除</th>
+            <th>行数</th>
+          </tr>
+        </thead>
+        <tbody id="commits-body">
+          <tr><td colspan="9" class="empty">正在加载提交数据…</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button class="ghost-btn" id="prev-page">上一页</button>
+      <span id="page-info">第 1 / 1 页</span>
+      <button class="ghost-btn" id="next-page">下一页</button>
+    </div>
+  </section>
+
+  <footer class="footer">数据来源：SVN log / diff · 时间口径为本地时区</footer>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

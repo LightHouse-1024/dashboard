@@ -1,0 +1,62 @@
+# SVN 统计看板配置示例
+# 复制为 config.yml 后修改；config.yml 不要提交到 Git
+
+timezone: Asia/Shanghai
+
+svn:
+  binary: svn
+  # 留空则使用本机已缓存的 SVN 凭据；也可用环境变量 SVN_USERNAME / SVN_PASSWORD 覆盖
+  username: ""
+  password: ""
+  timeout_seconds: 600
+
+collect:
+  interval_minutes: 60
+  metadata: true
+  line_stats:
+    enabled: true
+    concurrency: 4
+    max_retries: 3
+    use_svn_ignores: true
+    ignore_cache_minutes: 60
+    exclude_paths:
+      - "/target/"
+      - "/node_modules/"
+      - "/dist/"
+      - "/.idea/"
+      - "/.vscode/"
+      - "/deploy/"
+    exclude_extensions:
+      - ".png"
+      - ".jpg"
+      - ".jpeg"
+      - ".gif"
+      - ".ico"
+      - ".pdf"
+      - ".zip"
+      - ".jar"
+      - ".class"
+      - ".woff"
+      - ".woff2"
+      - ".ttf"
+      - ".mp4"
+      - ".xlsx"
+      - ".docx"
+      - ".pptx"
+      - ".so"
+      - ".dll"
+      - ".exe"
+
+web:
+  host: 0.0.0.0
+  port: 8090
+  page_size: 20
+  properties_cache_minutes: 60
+
+# 仓库列表：首次启动时导入数据库，之后在前端「仓库配置」页面维护
+repos:
+  - name: project-a
+    url: https://svn.example.com/svn/project-a
+    # working_copy: C:/work/project-a
+  - name: project-b
+    url: svn://svn.example.com/project-b

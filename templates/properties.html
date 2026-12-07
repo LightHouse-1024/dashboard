@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>仓库属性 · SVN 代码统计看板</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="page">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">SVN</div>
+      <div>
+        <h1>仓库属性</h1>
+        <p class="subtitle">只读展示各仓库 / 目录的 SVN 属性</p>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <a class="ghost-btn" href="/repos">仓库配置</a>
+      <a class="ghost-btn" href="/">返回看板</a>
+    </div>
+  </header>
+
+  <section class="panel prop-panel">
+    <div class="prop-toolbar">
+      <div class="filter-group repo-group">
+        <span class="filter-label">仓库</span>
+        <div class="chips" id="repo-chips"><span class="muted">加载中…</span></div>
+      </div>
+      <div class="prop-actions">
+        <input type="search" id="prop-search" placeholder="搜索路径 / 属性名 / 属性值">
+        <button class="ghost-btn" id="refresh-props">重新读取</button>
+      </div>
+    </div>
+    <div class="prop-meta" id="prop-meta">选择仓库查看属性</div>
+  </section>
+
+  <div id="prop-loading" class="panel loading hidden">
+    正在读取 SVN 属性，首次读取可能需要 20~30 秒…
+  </div>
+  <div id="prop-error" class="panel error-panel hidden"></div>
+  <div id="prop-content"></div>
+
+  <footer class="footer">
+    只读页面，属性修改请在 TortoiseSVN / 命令行完成；修改后执行
+    <code>python collector.py --refresh-ignores</code> 刷新缓存。
+  </footer>
+</div>
+<script src="{{ url_for('static', filename='properties.js') }}"></script>
+</body>
+</html>
