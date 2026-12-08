@@ -844,13 +844,40 @@ a.ghost-btn { text-decoration: none; display: inline-flex; align-items: center; 
 }
 .table-actions .ghost-btn.danger { color: var(--red); border-color: transparent; }
 .table-actions .ghost-btn.danger:hover { background: var(--red-soft); border-color: transparent; }
-.discover-roots {
-  margin: 2px 0 12px;
+.discover-roots-editor { margin: 2px 0 12px; }
+.discover-roots-editor label {
+  display: block;
+  margin-bottom: 6px;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.6;
-  word-break: break-all;
 }
+.discover-roots-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 66px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  resize: vertical;
+  outline: none;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+  font-family: Consolas, "Courier New", monospace;
+}
+.discover-roots-editor textarea:focus {
+  border-color: #a5b4fc;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.12);
+}
+.discover-roots-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.discover-roots-actions .hint { white-space: normal; }
 .discover-check { width: 36px; }
 .discover-check input { accent-color: var(--accent); }
 tr.discover-existing { opacity: 0.55; }

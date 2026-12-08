@@ -63,7 +63,7 @@ docker compose up -d --build
 | `web.host` / `web.port` | 监听地址与端口，局域网访问需 `0.0.0.0` |
 | `collect.interval_minutes` | 增量采集间隔，默认 60 分钟 |
 | `collect.line_stats` | 增删行统计、并发数与忽略规则 |
-| `discover.roots` | 「同步本地仓库」扫描目录，留空则使用已配置仓库的上级目录 |
+| `discover.roots` | 「同步本地仓库」的初始扫描目录；也可在页面中修改，页面设置优先 |
 | `repos` | 初始仓库列表，支持 `provider: svn` / `github` |
 
 SVN 账号也可以通过环境变量 `SVN_USERNAME` / `SVN_PASSWORD` 提供。
@@ -72,7 +72,7 @@ SVN 账号也可以通过环境变量 `SVN_USERNAME` / `SVN_PASSWORD` 提供。
 
 - 看板顶部按平台、仓库、时间、作者、分支、目录筛选
 - 「仓库配置」页面新增、编辑、测试、停用仓库
-- 点击「同步本地仓库」扫描本机 SVN / Git 仓库，确认后批量导入
+- 点击「同步本地仓库」扫描本机 SVN / Git 仓库，可在页面编辑扫描目录并保存，确认后批量导入
 - 「仓库属性」页面只读查看 SVN 忽略规则等属性
 - 提交明细和作者统计支持导出 Excel，列宽自适应并跟随当前筛选条件
 - 首次采集和增删行回填在后台执行，页面顶部显示进度

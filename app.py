@@ -38,8 +38,15 @@ def resolve_range(preset: str, start_raw: str | None, end_raw: str | None, tz):
         start = today
     elif preset == "week":
         start = today - timedelta(days=today.weekday())
+    elif preset == "lastweek":
+        start = today - timedelta(days=today.weekday() + 7)
+        end = start + timedelta(days=6)
     elif preset == "month":
         start = today.replace(day=1)
+    elif preset == "lastmonth":
+        last_month_end = today.replace(day=1) - timedelta(days=1)
+        start = last_month_end.replace(day=1)
+        end = last_month_end
     elif preset == "30d":
         start = today - timedelta(days=29)
     elif preset == "90d":
@@ -187,8 +194,10 @@ def _resolve_dir(value: str | None) -> str | None:
         return None
 
 
-def _discover_roots(config: dict, repos: list[dict]) -> list[str]:
-    """扫描目录：优先用配置，其次用已配置仓库的上级目录。"""
+def _discover_roots(
+    config: dict, repos: list[dict], stored_roots: list[str] | None = None
+) -> list[str]:
+    """扫描目录优先级：页面保存 > 配置文件 > 已配置仓库的上级目录。"""
     roots: list[str] = []
     seen: set[str] = set()
 
@@ -201,26 +210,73 @@ def _discover_roots(config: dict, repos: list[dict]) -> list[str]:
             seen.add(key)
             roots.append(resolved)
 
-    discover_cfg = config.get("discover") or {}
-    configured_roots = discover_cfg.get("roots") or []
-    if isinstance(configured_roots, str):
-        configured_roots = [configured_roots]
-    for root in configured_roots:
-        add(str(root))
+    custom_roots = stored_roots or []
+    if custom_roots:
+        for root in custom_roots:
+            add(str(root))
+    else:
+        discover_cfg = config.get("discover") or {}
+        configured_roots = discover_cfg.get("roots") or []
+        if isinstance(configured_roots, str):
+            configured_roots = [configured_roots]
+        for root in configured_roots:
+            add(str(root))
 
-    for repo in repos:
-        if repo.get("working_copy"):
-            add(str(Path(repo["working_copy"]).expanduser().parent))
-        url = (repo.get("url") or "").strip()
-        if repo.get("provider") == "github" and url and "://" not in url and not url.startswith("git@"):
-            add(str(Path(url).expanduser().parent))
+    if not roots:
+        for repo in repos:
+            if repo.get("working_copy"):
+                add(str(Path(repo["working_copy"]).expanduser().parent))
+            url = (repo.get("url") or "").strip()
+            if (
+                repo.get("provider") == "github"
+                and url
+                and "://" not in url
+                and not url.startswith("git@")
+            ):
+                add(str(Path(url).expanduser().parent))
     return roots
 
 
-def discover_local_repos(config: dict, db: Database) -> dict:
+def _stored_discover_roots(db: Database) -> list[str]:
+    raw = db.get_meta("discover_roots")
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(item) for item in data if str(item).strip()]
+
+
+def discover_local_repos(
+    config: dict, db: Database, request_roots: list[str] | None = None
+) -> dict:
     """扫描本机目录，返回发现的 SVN 工作副本和 Git 仓库。"""
     repos = db.list_repos()
-    roots = _discover_roots(config, repos)
+    stored_roots = _stored_discover_roots(db)
+    invalid_roots: list[str] = []
+    if request_roots is not None:
+        requested = [str(item).strip() for item in request_roots if str(item).strip()]
+        valid_roots: list[str] = []
+        seen_roots: set[str] = set()
+        for item in requested:
+            resolved = _resolve_dir(item)
+            if resolved:
+                key = _path_key(resolved)
+                if key not in seen_roots:
+                    seen_roots.add(key)
+                    valid_roots.append(resolved)
+            else:
+                invalid_roots.append(item)
+        if valid_roots:
+            db.set_meta("discover_roots", json.dumps(valid_roots, ensure_ascii=False))
+            stored_roots = valid_roots
+        elif not requested:
+            db.delete_meta("discover_roots")
+            stored_roots = []
+    roots = _discover_roots(config, repos, stored_roots)
     discover_cfg = config.get("discover") or {}
     try:
         max_depth = int(discover_cfg.get("max_depth") or 3)
@@ -398,7 +454,13 @@ def discover_local_repos(config: dict, db: Database) -> dict:
             used_names.add(name.lower())
 
     items.sort(key=lambda item: (item["provider"] != "svn", item["name"].lower()))
-    return {"items": items, "roots": roots, "scanned": visited, "truncated": truncated}
+    return {
+        "items": items,
+        "roots": roots,
+        "invalid_roots": invalid_roots,
+        "scanned": visited,
+        "truncated": truncated,
+    }
 
 
 def _csv_safe(value):
@@ -809,10 +871,20 @@ def create_app() -> Flask:
             collector.request_refresh()
         return jsonify({"repo": db.get_repo(repo_id=repo_id)}), 201
 
+    @app.get("/api/repos/discover")
+    def api_discover_settings():
+        repos = db.list_repos()
+        stored = _stored_discover_roots(db)
+        return jsonify({"roots": _discover_roots(config, repos, stored)})
+
     @app.post("/api/repos/discover")
     def api_discover_repos():
+        payload = request.get_json(silent=True) or {}
+        request_roots = payload.get("roots")
+        if request_roots is not None and not isinstance(request_roots, list):
+            return jsonify({"error": "roots 必须是数组"}), 400
         try:
-            return jsonify(discover_local_repos(config, db))
+            return jsonify(discover_local_repos(config, db, request_roots))
         except Exception as exc:
             return jsonify({"error": f"扫描本地仓库失败：{exc}"}), 500
 

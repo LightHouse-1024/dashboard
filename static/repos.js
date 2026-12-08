@@ -63,6 +63,13 @@ function bindEvents() {
   $('refresh-repos').addEventListener('click', loadRepos);
   $('sync-repos').addEventListener('click', syncLocalRepos);
   $('discover-cancel').addEventListener('click', closeDiscover);
+  $('discover-save').addEventListener('click', () => {
+    const roots = $('discover-roots-input').value
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    scanLocalRepos(roots);
+  });
   $('discover-all').addEventListener('change', toggleDiscoverAll);
   $('discover-import').addEventListener('click', importDiscovered);
   $('cancel-form').addEventListener('click', closeForm);
@@ -162,17 +169,14 @@ async function syncLocalRepos() {
   button.textContent = '扫描中…';
   $('discover-panel').classList.remove('hidden');
   $('discover-body').innerHTML = '<tr><td colspan="6" class="empty">正在扫描本机目录…</td></tr>';
-  $('discover-roots').textContent = '';
+  $('discover-roots-hint').textContent = '';
   $('discover-hint').textContent = '正在扫描…';
   $('discover-import').disabled = true;
   $('discover-import').textContent = '导入选中';
   try {
-    const data = await api('/api/repos/discover', { method: 'POST', timeout: 120000 });
-    state.discoverItems = data.items || [];
-    state.discoverRoots = data.roots || [];
-    const importable = state.discoverItems.filter((item) => !item.exists && !item.error);
-    state.discoverSelected = new Set(importable.map((item) => item.key));
-    renderDiscover();
+    const settings = await api('/api/repos/discover');
+    $('discover-roots-input').value = (settings.roots || []).join('\n');
+    await scanLocalRepos();
     $('discover-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
   } catch (error) {
     $('discover-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(error.message)}</td></tr>`;
@@ -184,14 +188,46 @@ async function syncLocalRepos() {
   }
 }
 
+async function scanLocalRepos(roots) {
+  const saveButton = $('discover-save');
+  saveButton.disabled = true;
+  saveButton.textContent = '扫描中…';
+  $('discover-body').innerHTML = '<tr><td colspan="6" class="empty">正在扫描本机目录…</td></tr>';
+  $('discover-roots-hint').textContent = '';
+  $('discover-hint').textContent = '正在扫描…';
+  try {
+    const options = { method: 'POST', timeout: 120000 };
+    if (roots !== undefined) options.body = JSON.stringify({ roots });
+    const data = await api('/api/repos/discover', options);
+    state.discoverItems = data.items || [];
+    state.discoverRoots = data.roots || [];
+    const invalid = data.invalid_roots || [];
+    if (!invalid.length) {
+      $('discover-roots-input').value = state.discoverRoots.join('\n');
+    } else {
+      $('discover-roots-hint').textContent = `以下目录不存在，已忽略：${invalid.join('；')}`;
+    }
+    const importable = state.discoverItems.filter((item) => !item.exists && !item.error);
+    state.discoverSelected = new Set(importable.map((item) => item.key));
+    renderDiscover();
+  } catch (error) {
+    $('discover-body').innerHTML = `<tr><td colspan="6" class="empty">${esc(error.message)}</td></tr>`;
+    $('discover-hint').textContent = '扫描失败';
+    toast(error.message, true);
+  } finally {
+    saveButton.disabled = false;
+    saveButton.textContent = '保存并扫描';
+  }
+}
+
 function renderDiscover() {
   const items = state.discoverItems;
-  $('discover-roots').textContent = state.discoverRoots.length
-    ? `扫描目录：${state.discoverRoots.join('；')}`
-    : '';
   const tbody = $('discover-body');
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="empty">没有发现本地 SVN 或 Git 仓库，可在 config.yml 的 discover.roots 中添加扫描目录</td></tr>';
+    const message = state.discoverRoots.length
+      ? '没有发现本地 SVN 或 Git 仓库，请检查扫描目录或调整 max_depth'
+      : '未配置扫描目录：请在上方填写本机 SVN / Git 仓库所在目录，然后点击「保存并扫描」';
+    tbody.innerHTML = `<tr><td colspan="6" class="empty">${message}</td></tr>`;
     updateDiscoverControls();
     return;
   }
@@ -227,7 +263,9 @@ function updateDiscoverControls() {
   if (state.discoverItems.length) {
     $('discover-hint').textContent = `发现 ${state.discoverItems.length} 个：${importable.length} 个可导入，${existing} 个已存在${errors ? `，${errors} 个读取失败` : ''}`;
   } else {
-    $('discover-hint').textContent = '没有发现本地仓库';
+    $('discover-hint').textContent = state.discoverRoots.length
+      ? '没有发现本地仓库'
+      : '未配置扫描目录';
   }
   const allBox = $('discover-all');
   allBox.checked = importable.length > 0 && selected === importable.length;
