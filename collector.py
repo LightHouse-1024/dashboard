@@ -30,6 +30,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from textutil import repair_mojibake
+
 import yaml
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -1102,7 +1104,7 @@ class Collector:
                     "external_id": sha,
                     "author": author or email or "(未知)",
                     "date": parse_local_date(date_raw, self.tz),
-                    "message": subject,
+                    "message": repair_mojibake(subject),
                     "files_changed": len(paths),
                     "branch": branch,
                     "top_dir": dir_counter.most_common(1)[0][0] if dir_counter else "(根目录)",
@@ -1122,7 +1124,7 @@ class Collector:
             rev = int(node.get("revision"))
             author = (node.findtext("author") or "").strip() or "(未知)"
             date_raw = (node.findtext("date") or "").strip()
-            message = (node.findtext("msg") or "").strip()
+            message = repair_mojibake((node.findtext("msg") or "").strip())
             paths: list[dict] = []
             branch_counter: Counter = Counter()
             dir_counter: Counter = Counter()

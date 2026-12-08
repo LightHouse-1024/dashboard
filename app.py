@@ -13,6 +13,8 @@ from pathlib import Path
 import re
 import sqlite3
 import subprocess
+import sys
+import threading
 import time
 from xml.etree import ElementTree as ET
 
@@ -25,8 +27,19 @@ from collector import (
     load_config,
     make_timezone,
 )
+from textutil import repair_mojibake
 
 BASE_JOIN = "FROM revisions v JOIN repositories r ON r.id = v.repo_id"
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def asset_url(filename: str) -> str:
+    """静态资源版本号，避免浏览器继续使用旧 JS/CSS。"""
+    try:
+        version = int((STATIC_DIR / filename).stat().st_mtime)
+    except OSError:
+        version = 1
+    return f"/static/{filename}?v={version}"
 
 
 def resolve_range(preset: str, start_raw: str | None, end_raw: str | None, tz):
@@ -250,8 +263,190 @@ def _stored_discover_roots(db: Database) -> list[str]:
     return [str(item) for item in data if str(item).strip()]
 
 
+def _discover_depth(config: dict, db: Database) -> int:
+    raw = db.get_meta("discover_max_depth")
+    if raw is None:
+        raw = (config.get("discover") or {}).get("max_depth", 3)
+    try:
+        depth = int(raw)
+    except (TypeError, ValueError):
+        depth = 3
+    return max(0, min(depth, 6))
+
+
+def repair_stored_messages(db: Database) -> None:
+    """一次性修复历史提交信息里的乱码，并写入标记避免重复扫描。"""
+    key = "mojibake_repair_v1"
+    if db.get_meta(key):
+        return
+    with closing(db.connect()) as conn:
+        rows = conn.execute(
+            "SELECT repo_id, rev, message FROM revisions "
+            "WHERE message IS NOT NULL AND message <> ''"
+        ).fetchall()
+        updates = []
+        for row in rows:
+            fixed = repair_mojibake(row["message"])
+            if fixed != row["message"]:
+                updates.append((fixed, row["repo_id"], row["rev"]))
+        if updates:
+            conn.executemany(
+                "UPDATE revisions SET message=? WHERE repo_id=? AND rev=?", updates
+            )
+            conn.commit()
+    db.set_meta(key, "1")
+
+
+def _fs_roots() -> list[dict]:
+    """返回可浏览的根目录：Windows 为各盘符，其他系统为 / 和主目录。"""
+    roots: list[dict] = []
+    seen: set[str] = set()
+
+    def add(name: str, path: str | Path) -> None:
+        key = _path_key(str(path))
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append({"name": name, "path": str(path)})
+
+    if os.name == "nt":
+        try:
+            drives = list(os.listdrives())
+        except AttributeError:
+            drives = [
+                f"{letter}:\\"
+                for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                if Path(f"{letter}:\\").exists()
+            ]
+        for drive in drives:
+            add(drive.rstrip("\\"), drive)
+    else:
+        add("/", "/")
+
+    home = Path.home()
+    if home.is_dir():
+        add("主目录", home)
+    return roots
+
+
+_PICK_DIR_LOCK = threading.Lock()
+_PICK_HELPER_GUARD = threading.Lock()
+_pick_helper: subprocess.Popen | None = None
+
+_PICK_HELPER_SCRIPT = """
+import json
+import os
+import sys
+import tkinter as tk
+from tkinter import filedialog
+
+root = tk.Tk()
+root.withdraw()
+root.attributes("-topmost", True)
+
+while True:
+    line = sys.stdin.readline()
+    if not line:
+        break
+    try:
+        payload = json.loads(line)
+    except Exception:
+        payload = {}
+    initial = payload.get("initial") or ""
+    kwargs = {"title": "选择目录", "parent": root}
+    if initial and os.path.isdir(initial):
+        kwargs["initialdir"] = initial
+    try:
+        path = filedialog.askdirectory(**kwargs)
+    except Exception:
+        path = ""
+    print(json.dumps({"path": path or ""}), flush=True)
+
+root.destroy()
+"""
+
+
+def _start_pick_helper() -> subprocess.Popen | None:
+    """启动常驻的目录选择进程，避免每次点击都重新加载 tkinter。"""
+    global _pick_helper
+    with _PICK_HELPER_GUARD:
+        if _pick_helper is not None and _pick_helper.poll() is None:
+            return _pick_helper
+        if os.name != "nt":
+            _pick_helper = None
+            return None
+        env = dict(os.environ)
+        env["PYTHONIOENCODING"] = "utf-8"
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            proc = subprocess.Popen(
+                [sys.executable, "-u", "-c", _PICK_HELPER_SCRIPT],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                creationflags=flags,
+            )
+        except OSError:
+            _pick_helper = None
+            return None
+        _pick_helper = proc
+        return proc
+
+
+def _reset_pick_helper() -> None:
+    global _pick_helper
+    with _PICK_HELPER_GUARD:
+        proc, _pick_helper = _pick_helper, None
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def warm_pick_helper() -> None:
+    """打开仓库配置页时预热，保证首次点击也能立即弹出。"""
+    if os.name == "nt":
+        _start_pick_helper()
+
+
+def pick_native_directory(initial: str = "") -> str | None:
+    """在运行服务的本机弹出系统目录选择窗口，取消时返回 None。"""
+    if os.name != "nt":
+        raise RuntimeError("当前系统不支持系统目录选择窗口")
+    if not _PICK_DIR_LOCK.acquire(blocking=False):
+        raise RuntimeError("已有目录选择窗口正在打开，请先完成或关闭")
+    try:
+        proc = _start_pick_helper()
+        if proc is None or proc.stdin is None or proc.stdout is None:
+            raise RuntimeError("无法打开系统目录选择窗口")
+        try:
+            proc.stdin.write(json.dumps({"initial": initial}, ensure_ascii=False) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+        except (BrokenPipeError, OSError):
+            line = ""
+        if not line:
+            _reset_pick_helper()
+            raise RuntimeError("系统目录选择窗口不可用，请重试")
+        try:
+            data = json.loads(line)
+        except ValueError:
+            _reset_pick_helper()
+            raise RuntimeError("系统目录选择窗口返回异常")
+        return str(data.get("path") or "").strip() or None
+    finally:
+        _PICK_DIR_LOCK.release()
+
+
 def discover_local_repos(
-    config: dict, db: Database, request_roots: list[str] | None = None
+    config: dict,
+    db: Database,
+    request_roots: list[str] | None = None,
+    request_depth: int | None = None,
 ) -> dict:
     """扫描本机目录，返回发现的 SVN 工作副本和 Git 仓库。"""
     repos = db.list_repos()
@@ -277,12 +472,15 @@ def discover_local_repos(
             db.delete_meta("discover_roots")
             stored_roots = []
     roots = _discover_roots(config, repos, stored_roots)
-    discover_cfg = config.get("discover") or {}
-    try:
-        max_depth = int(discover_cfg.get("max_depth") or 3)
-    except (TypeError, ValueError):
-        max_depth = 3
-    max_depth = max(1, min(max_depth, 6))
+    if request_depth is not None:
+        try:
+            depth = int(request_depth)
+        except (TypeError, ValueError):
+            depth = _discover_depth(config, db)
+        max_depth = max(0, min(depth, 6))
+        db.set_meta("discover_max_depth", str(max_depth))
+    else:
+        max_depth = _discover_depth(config, db)
     app_key = _path_key(str(Path(__file__).resolve().parent))
 
     existing_urls: set[str] = set()
@@ -458,6 +656,7 @@ def discover_local_repos(
         "items": items,
         "roots": roots,
         "invalid_roots": invalid_roots,
+        "max_depth": max_depth,
         "scanned": visited,
         "truncated": truncated,
     }
@@ -518,6 +717,16 @@ AUTHOR_EXPORT_HEADER = [
     "活跃天数",
     "最近提交",
 ]
+AUTHOR_REPO_EXPORT_HEADER = [
+    "作者",
+    "项目",
+    "提交数",
+    "新增行",
+    "删除行",
+    "影响行数",
+    "活跃天数",
+    "最近提交",
+]
 
 
 def commit_export_rows(db: Database, where: str, params: list):
@@ -568,7 +777,7 @@ def commit_export_rows(db: Database, where: str, params: list):
                     "" if row["added"] is None else row["added"],
                     "" if row["deleted"] is None else row["deleted"],
                     status,
-                    row["message"] or "",
+                    repair_mojibake(row["message"] or ""),
                 ]
 
     return rows()
@@ -610,22 +819,52 @@ def author_export_rows(db: Database, where: str, params: list):
     return rows()
 
 
+def author_repo_export_rows(db: Database, where: str, params: list):
+    def rows():
+        with closing(db.connect()) as conn:
+            cursor = conn.execute(
+                f"""
+                SELECT v.author AS author,
+                       r.name AS repo,
+                       COUNT(*) AS commits,
+                       COALESCE(SUM(v.added_lines), 0) AS added,
+                       COALESCE(SUM(v.deleted_lines), 0) AS deleted,
+                       COALESCE(SUM(v.added_lines), 0)
+                           + COALESCE(SUM(v.deleted_lines), 0) AS total,
+                       COUNT(DISTINCT date(v.commit_date)) AS active_days,
+                       MAX(v.commit_date) AS last_date
+                {BASE_JOIN}
+                WHERE {where}
+                GROUP BY v.author, r.name
+                ORDER BY v.author, commits DESC, repo
+                """,
+                params,
+            )
+            for row in cursor:
+                yield [
+                    row["author"] or "",
+                    row["repo"],
+                    row["commits"],
+                    row["added"],
+                    row["deleted"],
+                    row["total"],
+                    row["active_days"],
+                    row["last_date"] or "",
+                ]
+
+    return rows()
+
+
 def _text_width(value) -> int:
     text = str(value or "")
     return sum(2 if ord(ch) > 127 else 1 for ch in text)
 
 
-def xlsx_response(filename: str, sheet_title: str, header: list[str], rows):
-    """生成带列宽、表头样式和冻结首行的 Excel 文件。"""
-    from openpyxl import Workbook
+def _write_sheet(sheet, header: list[str], rows, wrap_column: int | None = None) -> None:
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
 
-    workbook = Workbook()
-    sheet = workbook.active
-    sheet.title = sheet_title
     sheet.append(header)
-
     widths = [_text_width(item) for item in header]
     row_index = 1
     for row in rows:
@@ -636,8 +875,8 @@ def xlsx_response(filename: str, sheet_title: str, header: list[str], rows):
             width = _text_width(value)
             if width > widths[index]:
                 widths[index] = width
-        if len(values) >= 12:
-            text = str(values[11] or "")
+        if wrap_column and len(values) >= wrap_column:
+            text = str(values[wrap_column - 1] or "")
             if text:
                 lines = max(1, (_text_width(text) + 54) // 55) + text.count("\n")
                 sheet.row_dimensions[row_index].height = min(15 * lines, 90)
@@ -650,18 +889,37 @@ def xlsx_response(filename: str, sheet_title: str, header: list[str], rows):
         cell.alignment = Alignment(horizontal="center", vertical="center")
 
     for index, width in enumerate(widths, start=1):
-        if len(header) >= 12 and index == 12:
+        if wrap_column and index == wrap_column:
             width = min(max(width + 2, 30), 60)
         else:
             width = min(max(width + 2, 12), 45)
         sheet.column_dimensions[get_column_letter(index)].width = width
 
-    if len(header) >= 12:
+    if wrap_column:
         for row_cells in sheet.iter_rows(min_row=2):
-            row_cells[11].alignment = Alignment(vertical="top", wrap_text=True)
+            if len(row_cells) >= wrap_column:
+                row_cells[wrap_column - 1].alignment = Alignment(vertical="top", wrap_text=True)
 
     sheet.freeze_panes = "A2"
     sheet.auto_filter.ref = sheet.dimensions
+
+
+def xlsx_response(
+    filename: str,
+    sheet_title: str,
+    header: list[str],
+    rows,
+    wrap_column: int | None = None,
+    extra_sheets: list | None = None,
+):
+    """生成带列宽、表头样式和冻结首行的 Excel 文件，可附加多个 sheet。"""
+    from openpyxl import Workbook
+
+    workbook = Workbook()
+    _write_sheet(workbook.active, header, rows, wrap_column)
+    workbook.active.title = sheet_title
+    for title, sheet_header, sheet_rows in extra_sheets or []:
+        _write_sheet(workbook.create_sheet(title), sheet_header, sheet_rows)
 
     buffer = io.BytesIO()
     workbook.save(buffer)
@@ -688,11 +946,14 @@ def create_app() -> Flask:
     tz = make_timezone(config)
     db = Database()
     db.init()
+    repair_stored_messages(db)
     bootstrap_repositories(db, config)
     collector = Collector(config, db, tz)
     collector.start()
+    warm_pick_helper()
 
     app = Flask(__name__)
+    app.jinja_env.globals["asset_url"] = asset_url
     app.json.ensure_ascii = False
     web_cfg = config.get("web") or {}
     default_page_size = int(web_cfg.get("page_size") or 20)
@@ -785,6 +1046,7 @@ def create_app() -> Flask:
 
     @app.route("/repos", methods=["GET"])
     def repos_page():
+        warm_pick_helper()
         return render_template("repos.html")
 
     def clear_repo_caches(repo: dict) -> None:
@@ -875,7 +1137,12 @@ def create_app() -> Flask:
     def api_discover_settings():
         repos = db.list_repos()
         stored = _stored_discover_roots(db)
-        return jsonify({"roots": _discover_roots(config, repos, stored)})
+        return jsonify(
+            {
+                "roots": _discover_roots(config, repos, stored),
+                "max_depth": _discover_depth(config, db),
+            }
+        )
 
     @app.post("/api/repos/discover")
     def api_discover_repos():
@@ -883,8 +1150,16 @@ def create_app() -> Flask:
         request_roots = payload.get("roots")
         if request_roots is not None and not isinstance(request_roots, list):
             return jsonify({"error": "roots 必须是数组"}), 400
+        request_depth = payload.get("max_depth")
+        if request_depth is not None:
+            try:
+                request_depth = int(request_depth)
+            except (TypeError, ValueError):
+                return jsonify({"error": "max_depth 必须是 0-6 的整数"}), 400
+            if request_depth < 0 or request_depth > 6:
+                return jsonify({"error": "max_depth 必须是 0-6 的整数"}), 400
         try:
-            return jsonify(discover_local_repos(config, db, request_roots))
+            return jsonify(discover_local_repos(config, db, request_roots, request_depth))
         except Exception as exc:
             return jsonify({"error": f"扫描本地仓库失败：{exc}"}), 500
 
@@ -1067,6 +1342,65 @@ def create_app() -> Flask:
                 "months": months,
             }
         )
+
+    @app.get("/api/fs/list")
+    def api_fs_list():
+        raw = (request.args.get("path") or "").strip()
+        roots = _fs_roots()
+        if raw:
+            target = _resolve_dir(raw)
+            if not target:
+                return jsonify({"error": "目录不存在或不可访问"}), 400
+        else:
+            home = Path.home()
+            target = str(home) if home.is_dir() else (roots[0]["path"] if roots else None)
+        if not target:
+            return jsonify({"error": "没有可浏览的目录"}), 400
+
+        entries: list[dict] = []
+        truncated = False
+        try:
+            with os.scandir(target) as it:
+                for entry in it:
+                    try:
+                        if not entry.is_dir():
+                            continue
+                    except OSError:
+                        continue
+                    entries.append({"name": entry.name, "path": entry.path})
+                    if len(entries) >= 500:
+                        truncated = True
+                        break
+        except OSError as exc:
+            return jsonify({"error": f"无法读取目录：{exc}"}), 400
+
+        entries.sort(key=lambda item: item["name"].lower())
+        path = Path(target)
+        parent = path.parent
+        return jsonify(
+            {
+                "path": str(path),
+                "parent": None if parent == path else str(parent),
+                "entries": entries,
+                "roots": roots,
+                "truncated": truncated,
+            }
+        )
+
+    @app.post("/api/fs/pick-directory")
+    def api_pick_directory():
+        remote = (request.remote_addr or "").strip()
+        if remote and remote not in {"127.0.0.1", "::1"} and not remote.startswith("::ffff:127.0.0.1"):
+            return jsonify({"error": "远程访问时无法调起服务器上的目录窗口"}), 409
+        payload = request.get_json(silent=True) or {}
+        initial = str(payload.get("initial") or "").strip()
+        try:
+            chosen = pick_native_directory(initial)
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 500
+        if not chosen:
+            return jsonify({"cancelled": True})
+        return jsonify({"path": chosen})
 
     @app.get("/api/summary")
     def api_summary():
@@ -1285,6 +1619,8 @@ def create_app() -> Flask:
             """,
             params + [size, (page - 1) * size],
         )
+        for item in items:
+            item["message"] = repair_mojibake(item.get("message"))
         return jsonify({"total": total, "page": page, "size": size, "items": items})
 
     @app.get("/api/export/commits.csv")
@@ -1304,6 +1640,7 @@ def create_app() -> Flask:
             "提交记录",
             COMMIT_EXPORT_HEADER,
             commit_export_rows(db, where, params),
+            wrap_column=12,
         )
 
     @app.get("/api/export/authors.csv")
@@ -1323,6 +1660,13 @@ def create_app() -> Flask:
             "作者统计",
             AUTHOR_EXPORT_HEADER,
             author_export_rows(db, where, params),
+            extra_sheets=[
+                (
+                    "项目明细",
+                    AUTHOR_REPO_EXPORT_HEADER,
+                    author_repo_export_rows(db, where, params),
+                )
+            ],
         )
 
     @app.get("/api/status")

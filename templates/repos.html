@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>仓库配置 · SVN 代码统计看板</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ asset_url('style.css') }}">
 </head>
 <body>
 <div class="page">
@@ -25,6 +25,56 @@
   <section class="panel warning-panel">
     仓库配置保存在本地 SQLite，保存后会自动触发采集。当前页面没有登录鉴权，请仅在内网使用；
     工作副本路径需要是服务器本机真实存在的路径。
+  </section>
+
+  <section class="panel repo-form hidden" id="repo-form-panel">
+    <div class="card-head">
+      <h2 id="repo-form-title">新增仓库</h2>
+      <span class="hint">保存后会自动触发一次采集</span>
+    </div>
+    <form id="repo-form">
+      <div class="form-grid">
+        <label class="form-field">仓库类型
+          <select id="f-provider">
+            <option value="svn">SVN</option>
+            <option value="github">Git / GitHub</option>
+          </select>
+        </label>
+        <label class="form-field">仓库名称
+          <input type="text" id="f-name" placeholder="留空自动取地址最后一段" required>
+        </label>
+        <label class="form-field">仓库地址
+          <input type="text" id="f-url" placeholder="Git clone 地址或本地仓库路径" required>
+        </label>
+        <label class="form-field" id="branch-field">默认分支（GitHub 可选）
+          <input type="text" id="f-branch" placeholder="留空自动识别，例如 main">
+        </label>
+        <div class="form-field" id="wc-field">
+          <span>工作副本路径（SVN 可选）</span>
+          <div class="path-input-row">
+            <input type="text" id="f-working-copy" placeholder="C:/work/project，留空则从 SVN 服务器读取属性">
+            <button type="button" class="ghost-btn" id="pick-working-copy">选择目录</button>
+          </div>
+        </div>
+        <label class="form-field checkbox-field">
+          <input type="checkbox" id="f-enabled" checked> 启用采集
+        </label>
+      </div>
+      <div class="form-error hidden" id="form-error"></div>
+      <div class="test-result hidden" id="test-result"></div>
+      <div class="form-actions">
+        <button type="button" class="ghost-btn" id="test-repo">测试连接</button>
+        <button type="button" class="ghost-btn" id="cancel-form">取消</button>
+        <button type="submit" class="primary-btn" id="save-repo">保存</button>
+      </div>
+      <div class="danger-zone hidden" id="purge-zone">
+        <div>
+          <strong>清理统计数据</strong>
+          <p>删除该仓库的全部提交和增删行统计，不可恢复；仅停用后可用。</p>
+        </div>
+        <button type="button" class="ghost-btn danger" id="purge-repo">清理数据</button>
+      </div>
+    </form>
   </section>
 
   <section class="panel table-card repo-panel">
@@ -63,8 +113,23 @@
       <span class="hint" id="discover-hint">正在扫描本机 SVN / Git 仓库…</span>
     </div>
     <div class="discover-roots-editor">
-      <label for="discover-roots-input">扫描目录（每行一个，留空则自动使用已有仓库的上级目录）</label>
-      <textarea id="discover-roots-input" rows="3" placeholder="C:/work/svn&#10;D:/work/git"></textarea>
+      <span class="discover-roots-label">扫描目录</span>
+      <div class="discover-root-list" id="discover-roots-list"></div>
+      <div class="discover-roots-tools">
+        <button type="button" class="ghost-btn" id="discover-add-root">添加目录</button>
+        <label class="discover-depth-label" for="discover-depth">扫描深度
+          <select id="discover-depth">
+            <option value="0">0 · 仅所选目录</option>
+            <option value="1">1 层子目录</option>
+            <option value="2">2 层子目录</option>
+            <option value="3" selected>3 层子目录</option>
+            <option value="4">4 层子目录</option>
+            <option value="5">5 层子目录</option>
+            <option value="6">6 层子目录</option>
+          </select>
+        </label>
+        <span class="hint discover-depth-hint">只向普通目录下探；识别到 .svn / .git 仓库根就停止，不会扫描仓库内部</span>
+      </div>
       <div class="discover-roots-actions">
         <span class="hint" id="discover-roots-hint"></span>
         <button type="button" class="ghost-btn" id="discover-save">保存并扫描</button>
@@ -93,50 +158,60 @@
     </div>
   </section>
 
-  <section class="panel repo-form hidden" id="repo-form-panel">
-    <div class="card-head">
-      <h2 id="repo-form-title">新增仓库</h2>
-      <span class="hint">保存后会自动触发一次采集</span>
+  <div class="repo-edit-modal hidden" id="repo-edit-modal">
+    <div class="repo-edit-backdrop" data-close-edit></div>
+    <div class="repo-edit-card" role="dialog" aria-modal="true" aria-labelledby="repo-edit-title">
+      <div class="repo-edit-head">
+        <h2 id="repo-edit-title">编辑仓库</h2>
+        <button type="button" class="commit-modal-close" id="repo-edit-close" aria-label="关闭">×</button>
+      </div>
+      <div id="repo-edit-body"></div>
     </div>
-    <form id="repo-form">
-      <div class="form-grid">
-        <label class="form-field">仓库类型
-          <select id="f-provider">
-            <option value="svn">SVN</option>
-            <option value="github">Git / GitHub</option>
-          </select>
-        </label>
-        <label class="form-field">仓库名称
-          <input type="text" id="f-name" placeholder="例如 project-a" required>
-        </label>
-        <label class="form-field">仓库地址
-          <input type="text" id="f-url" placeholder="Git clone 地址或本地仓库路径" required>
-        </label>
-        <label class="form-field" id="branch-field">默认分支（GitHub 可选）
-          <input type="text" id="f-branch" placeholder="留空自动识别，例如 main">
-        </label>
-        <label class="form-field" id="wc-field">工作副本路径（SVN 可选）
-          <input type="text" id="f-working-copy" placeholder="C:/work/project，留空则从 SVN 服务器读取属性">
-        </label>
-        <label class="form-field checkbox-field">
-          <input type="checkbox" id="f-enabled" checked> 启用采集
-        </label>
+  </div>
+
+  <div class="dir-picker hidden" id="dir-picker">
+    <div class="dir-picker-backdrop" data-close-dir-picker></div>
+    <div class="dir-picker-card" role="dialog" aria-modal="true" aria-labelledby="dir-picker-title">
+      <div class="dir-picker-head">
+        <h2 id="dir-picker-title">选择工作副本目录</h2>
+        <button type="button" class="commit-modal-close" id="dir-picker-close" aria-label="关闭">×</button>
       </div>
-      <div class="form-error hidden" id="form-error"></div>
-      <div class="test-result hidden" id="test-result"></div>
-      <div class="form-actions">
-        <button type="button" class="ghost-btn" id="test-repo">测试连接</button>
-        <button type="button" class="ghost-btn" id="cancel-form">取消</button>
-        <button type="submit" class="primary-btn" id="save-repo">保存</button>
+      <div class="dir-picker-toolbar">
+        <button type="button" class="ghost-btn" id="dir-picker-up">上级</button>
+        <input type="text" id="dir-picker-path" placeholder="输入目录路径后回车">
+        <button type="button" class="ghost-btn" id="dir-picker-go">前往</button>
       </div>
-    </form>
-  </section>
+      <div class="dir-picker-roots" id="dir-picker-roots"></div>
+      <div class="dir-picker-list" id="dir-picker-list"></div>
+      <div class="dir-picker-foot">
+        <span class="hint" id="dir-picker-hint">浏览的是运行看板的服务器本机目录</span>
+        <div class="dir-picker-actions">
+          <button type="button" class="ghost-btn" id="dir-picker-cancel">取消</button>
+          <button type="button" class="primary-btn" id="dir-picker-select">选择此目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="repo-edit-modal hidden" id="confirm-modal">
+    <div class="repo-edit-backdrop" data-close-confirm></div>
+    <div class="repo-edit-card confirm-card" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <div class="repo-edit-head">
+        <h2 id="confirm-title">确认操作</h2>
+      </div>
+      <p class="confirm-message" id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="button" class="ghost-btn" id="confirm-cancel">取消</button>
+        <button type="button" class="primary-btn danger" id="confirm-ok">确定</button>
+      </div>
+    </div>
+  </div>
 
   <footer class="footer">
-    停用仓库会保留历史统计但停止采集；只有停用后才提供「清理数据」操作。
+    点击状态标签可切换启用 / 停用；停用仓库会保留历史统计但停止采集，停用后可在「编辑」弹窗中清理数据。
   </footer>
 </div>
 <div class="toast" id="toast"></div>
-<script src="{{ url_for('static', filename='repos.js') }}"></script>
+<script src="{{ asset_url('repos.js') }}"></script>
 </body>
 </html>

@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SVN 代码统计看板</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
-  <script src="{{ url_for('static', filename='chart.umd.min.js') }}"></script>
+  <link rel="stylesheet" href="{{ asset_url('style.css') }}">
+  <script src="{{ asset_url('chart.umd.min.js') }}"></script>
 </head>
 <body>
 <div class="page">
@@ -15,6 +15,7 @@
       <div>
         <h1>SVN 代码统计看板</h1>
         <p class="subtitle">多仓库提交、增删行与活跃度一览</p>
+        <p class="subtitle-meta">数据来源：SVN log / diff · 时间口径为本地时区</p>
       </div>
     </div>
     <div class="topbar-actions">
@@ -230,6 +231,9 @@
     <div class="card-head">
       <h2>提交明细</h2>
       <div class="table-tools">
+        <select id="commit-author-select" title="仅筛选提交明细的作者">
+          <option value="all">全部作者</option>
+        </select>
         <input type="search" id="search-input" placeholder="搜索作者 / 备注 / 版本号">
         <span class="hint" id="table-total"></span>
         <button class="ghost-btn" id="export-commits">导出 Excel</button>
@@ -261,9 +265,18 @@
       <button class="ghost-btn" id="next-page">下一页</button>
     </div>
   </section>
-
-  <footer class="footer">数据来源：SVN log / diff · 时间口径为本地时区</footer>
 </div>
-<script src="{{ url_for('static', filename='app.js') }}"></script>
+<div class="commit-modal hidden" id="commit-modal">
+  <div class="commit-modal-backdrop" data-close-modal></div>
+  <div class="commit-modal-card" role="dialog" aria-modal="true" aria-labelledby="commit-modal-title">
+    <div class="commit-modal-head">
+      <h3 id="commit-modal-title">提交详情</h3>
+      <button type="button" class="commit-modal-close" id="commit-modal-close" aria-label="关闭">×</button>
+    </div>
+    <div class="commit-modal-meta" id="commit-modal-meta"></div>
+    <pre class="commit-modal-message" id="commit-modal-message"></pre>
+  </div>
+</div>
+<script src="{{ asset_url('app.js') }}"></script>
 </body>
 </html>

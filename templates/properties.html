@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>仓库属性 · SVN 代码统计看板</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="{{ asset_url('style.css') }}">
 </head>
 <body>
 <div class="page">
@@ -47,6 +47,6 @@
     <code>python collector.py --refresh-ignores</code> 刷新缓存。
   </footer>
 </div>
-<script src="{{ url_for('static', filename='properties.js') }}"></script>
+<script src="{{ asset_url('properties.js') }}"></script>
 </body>
 </html>

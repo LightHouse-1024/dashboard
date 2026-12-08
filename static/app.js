@@ -11,6 +11,8 @@ const state = {
   page: 1,
   size: 20,
   q: '',
+  commitAuthor: 'all',
+  modalRow: null,
   customStart: '',
   customEnd: '',
   heatmapYear: null,
@@ -21,6 +23,7 @@ const state = {
 const charts = { trend: null, author: null, branch: null, dir: null };
 let authorRows = [];
 let authorRepos = [];
+let lastCommitItems = [];
 const authorSort = { key: 'commits', dir: 'desc' };
 let lastStatus = null;
 let lastCoverageTotal = null;
@@ -86,6 +89,8 @@ async function getJSON(url, params) {
 
 function commitParams() {
   const params = buildParams();
+  params.delete('author');
+  if (state.commitAuthor !== 'all') params.set('author', state.commitAuthor);
   params.set('page', state.page);
   params.set('size', state.size);
   if (state.q) params.set('q', state.q);
@@ -111,8 +116,8 @@ function heatmapParams() {
 
 document.addEventListener('DOMContentLoaded', () => {
   if (window.Chart) {
-    Chart.defaults.font.family = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif';
-    Chart.defaults.color = '#6b7280';
+    Chart.defaults.font.family = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", sans-serif';
+    Chart.defaults.color = '#86868b';
     Chart.register(emptyStatePlugin);
   }
   bindEvents();
@@ -149,6 +154,7 @@ async function loadFilters() {
   }
   renderRepoPicker();
   fillSelect('author-select', data.authors || [], '全部作者');
+  fillSelect('commit-author-select', data.authors || [], '全部作者');
   fillSelect('branch-select', data.branches || [], '全部分支');
   fillSelect('dir-select', data.dirs || [], '全部目录');
   fillMonthSelect(data.months || []);
@@ -272,9 +278,11 @@ function bindEvents() {
     state.author = 'all';
     state.branch = 'all';
     state.dir = 'all';
+    state.commitAuthor = 'all';
     $('author-select').value = 'all';
     $('branch-select').value = 'all';
     $('dir-select').value = 'all';
+    $('commit-author-select').value = 'all';
     renderRepoPicker();
     loadAll();
   });
@@ -395,8 +403,19 @@ function bindEvents() {
   ['author-select', 'branch-select', 'dir-select'].forEach((id) => {
     $(id).addEventListener('change', () => {
       state[id.replace('-select', '')] = $(id).value;
+      if (id === 'author-select') {
+        state.commitAuthor = $(id).value;
+        $('commit-author-select').value = $(id).value;
+        state.page = 1;
+      }
       loadAll();
     });
+  });
+
+  $('commit-author-select').addEventListener('change', () => {
+    state.commitAuthor = $('commit-author-select').value;
+    state.page = 1;
+    loadCommitsOnly();
   });
 
   $('author-table').addEventListener('click', (event) => {
@@ -419,6 +438,28 @@ function bindEvents() {
     const button = event.target.closest('button[data-export-author]');
     if (!button) return;
     exportAuthorCommits(button.dataset.exportAuthor);
+  });
+
+  $('commits-body').addEventListener('click', (event) => {
+    const row = event.target.closest('tr[data-commit-index]');
+    if (!row) return;
+    openCommitModal(Number(row.dataset.commitIndex), row);
+  });
+
+  $('commits-body').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const row = event.target.closest('tr[data-commit-index]');
+    if (!row) return;
+    event.preventDefault();
+    openCommitModal(Number(row.dataset.commitIndex), row);
+  });
+
+  $('commit-modal-close').addEventListener('click', closeCommitModal);
+  $('commit-modal').addEventListener('click', (event) => {
+    if (event.target.closest('[data-close-modal]')) closeCommitModal();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeCommitModal();
   });
 
   $('search-input').addEventListener('input', (event) => {
@@ -654,7 +695,7 @@ function updateCoverage(coverage) {
 
 /* ---------------- 图表 ---------------- */
 
-const chartColors = ['#6366f1', '#22c55e', '#f59e0b', '#ef4444', '#06b6d4', '#8b5cf6', '#ec4899', '#84cc16', '#f97316', '#14b8a6'];
+const chartColors = ['#0071e3', '#5ac8fa', '#8e8e93', '#c7c7cc', '#48484a', '#a1a1a6', '#64d2ff', '#30d158', '#ff9f0a', '#ff375f'];
 
 const emptyStatePlugin = {
   id: 'emptyState',
@@ -665,8 +706,8 @@ const emptyStatePlugin = {
     const { ctx, chartArea } = chart;
     if (!chartArea) return;
     ctx.save();
-    ctx.fillStyle = '#9ca3af';
-    ctx.font = '13px sans-serif';
+    ctx.fillStyle = '#86868b';
+    ctx.font = '13px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('暂无数据', (chartArea.left + chartArea.right) / 2, (chartArea.top + chartArea.bottom) / 2);
@@ -695,15 +736,15 @@ function renderTrend(data) {
       labels,
       datasets: [
         {
-          label: '新增行', data: added, borderColor: '#16a34a', backgroundColor: 'rgba(22,163,74,.10)',
+          label: '新增行', data: added, borderColor: '#34c759', backgroundColor: 'rgba(52,199,89,.10)',
           fill: true, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y',
         },
         {
-          label: '删除行', data: deleted, borderColor: '#dc2626', backgroundColor: 'rgba(220,38,38,.08)',
+          label: '删除行', data: deleted, borderColor: '#ff3b30', backgroundColor: 'rgba(255,59,48,.08)',
           fill: true, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y',
         },
         {
-          label: '提交次数', data: commits, borderColor: '#4f46e5', backgroundColor: 'rgba(79,70,229,.12)',
+          label: '提交次数', data: commits, borderColor: '#0071e3', backgroundColor: 'rgba(0,113,227,.10)',
           fill: false, tension: 0.32, pointRadius: 2, pointHoverRadius: 4, borderWidth: 2, yAxisID: 'y1',
         },
       ],
@@ -728,24 +769,24 @@ function renderTrend(data) {
       scales: {
         x: {
           grid: { display: false },
-          ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 14, font: { size: 11 } },
+          ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 10, autoSkipPadding: 12, font: { size: 11 } },
         },
         y: {
           position: 'left',
-          grid: { color: '#f0f1f5' },
+          grid: { color: '#f0f0f2' },
           ticks: {
             callback: (value) => {
               const abs = Math.abs(value);
               return abs >= 10000 ? `${(value / 10000).toFixed(1)}万` : num(value);
             },
           },
-          title: { display: true, text: '行数', color: '#9ca3af' },
+          title: { display: true, text: '行数', color: '#86868b' },
         },
         y1: {
           position: 'right',
           grid: { display: false },
           ticks: { precision: 0 },
-          title: { display: true, text: '提交次数', color: '#9ca3af' },
+          title: { display: true, text: '提交次数', color: '#86868b' },
         },
       },
     },
@@ -762,8 +803,8 @@ function renderAuthors(data) {
       datasets: [{
         label: '提交次数',
         data: items.map((item) => item.commits),
-        backgroundColor: '#818cf8',
-        hoverBackgroundColor: '#6366f1',
+        backgroundColor: '#0071e3',
+        hoverBackgroundColor: '#0077ed',
         borderRadius: 6,
         maxBarThickness: 20,
       }],
@@ -785,7 +826,7 @@ function renderAuthors(data) {
         },
       },
       scales: {
-        x: { grid: { color: '#f0f1f5' }, ticks: { precision: 0 } },
+        x: { grid: { color: '#f0f0f2' }, ticks: { precision: 0 } },
         y: { grid: { display: false }, ticks: { font: { size: 11 } } },
       },
     },
@@ -897,10 +938,48 @@ function drawAuthorTable() {
         <td class="num total-lines">${num(row.total)}</td>
         <td class="num">${num(row.files)}</td>
         <td class="num">${num(row.active_days)}</td>
-        <td>${esc((row.last_date || '').slice(0, 16))}</td>
+        <td class="last-date">${esc((row.last_date || '').slice(0, 16))}</td>
         <td class="export-cell"><button class="ghost-btn" data-export-author="${esc(row.author)}">导出</button></td>
       </tr>`;
   }).join('');
+}
+
+function openCommitModal(index, row) {
+  const item = lastCommitItems[index];
+  if (!item) return;
+  const version = item.provider === 'github' && item.external_id
+    ? item.external_id
+    : `r${num(item.rev)}`;
+  const statusMap = { done: '已统计', pending: '待统计', failed: '失败' };
+  const added = item.added == null ? '—' : num(item.added);
+  const deleted = item.deleted == null ? '—' : num(item.deleted);
+  $('commit-modal-title').textContent = `${item.repo} · ${version}`;
+  $('commit-modal-meta').innerHTML = `
+    <div><span>仓库</span><strong>${esc(item.repo)}</strong></div>
+    <div><span>类型</span><strong>${item.provider === 'github' ? 'Git' : 'SVN'}</strong></div>
+    <div><span>版本 / 提交</span><strong>${esc(version)}</strong></div>
+    <div><span>作者</span><strong>${esc(item.author || '—')}</strong></div>
+    <div><span>提交时间</span><strong>${esc(item.date || '—')}</strong></div>
+    <div><span>分支</span><strong>${esc(item.branch || '—')}</strong></div>
+    <div><span>目录</span><strong>${esc(item.top_dir || '—')}</strong></div>
+    <div><span>变更文件</span><strong>${num(item.files)}</strong></div>
+    <div><span>新增 / 删除</span><strong class="change-values"><span class="modal-added">+${added}</span><span class="change-sep">/</span><span class="modal-deleted">-${deleted}</span></strong></div>
+    <div><span>统计状态</span><strong>${esc(statusMap[item.line_status] || item.line_status || '—')}</strong></div>
+  `;
+  $('commit-modal-message').textContent = item.message || '（无提交说明）';
+  state.modalRow = row;
+  $('commit-modal').classList.remove('hidden');
+  document.body.classList.add('modal-open');
+  $('commit-modal-close').focus();
+}
+
+function closeCommitModal() {
+  const modal = $('commit-modal');
+  if (modal.classList.contains('hidden')) return;
+  modal.classList.add('hidden');
+  document.body.classList.remove('modal-open');
+  if (state.modalRow) state.modalRow.focus();
+  state.modalRow = null;
 }
 
 function renderBranches(data) {
@@ -947,8 +1026,8 @@ function renderDirs(data) {
       datasets: [{
         label: '提交次数',
         data: items.map((item) => item.commits),
-        backgroundColor: '#38bdf8',
-        hoverBackgroundColor: '#0ea5e9',
+        backgroundColor: '#5ac8fa',
+        hoverBackgroundColor: '#0071e3',
         borderRadius: 6,
         maxBarThickness: 18,
       }],
@@ -969,7 +1048,7 @@ function renderDirs(data) {
         },
       },
       scales: {
-        x: { grid: { color: '#f0f1f5' }, ticks: { precision: 0 } },
+        x: { grid: { color: '#f0f0f2' }, ticks: { precision: 0 } },
         y: { grid: { display: false }, ticks: { font: { size: 11 } } },
       },
     },
@@ -994,7 +1073,11 @@ function exportParams() {
 }
 
 function exportCommits() {
-  downloadExport(`/api/export/commits.xlsx?${exportParams().toString()}`);
+  const params = buildParams();
+  params.delete('author');
+  if (state.commitAuthor !== 'all') params.set('author', state.commitAuthor);
+  if (state.q) params.set('q', state.q);
+  downloadExport(`/api/export/commits.xlsx?${params.toString()}`);
 }
 
 function exportAuthors() {
@@ -1024,6 +1107,7 @@ function renderCommits(data) {
     tbody.innerHTML = '<tr><td colspan="9" class="empty">当前筛选条件下暂无提交数据</td></tr>';
     return;
   }
+  lastCommitItems = items;
 
   const badgeMap = {
     done: ['done', '已统计'],
@@ -1031,7 +1115,7 @@ function renderCommits(data) {
     failed: ['failed', '失败'],
   };
 
-  tbody.innerHTML = items.map((row) => {
+  tbody.innerHTML = items.map((row, index) => {
     const [badgeClass, badgeText] = badgeMap[row.line_status] || ['pending', row.line_status || '未知'];
     const added = row.added == null ? '—' : num(row.added);
     const deleted = row.deleted == null ? '—' : num(row.deleted);
@@ -1039,12 +1123,12 @@ function renderCommits(data) {
       ? row.external_id.slice(0, 7)
       : `r${num(row.rev)}`;
     return `
-      <tr>
+      <tr class="commit-row" data-commit-index="${index}" tabindex="0" aria-label="查看提交详情">
         <td><span class="repo-tag">${esc(row.repo)}</span></td>
         <td>${esc(version)}</td>
         <td>${esc(row.author)}</td>
         <td>${esc((row.date || '').slice(0, 16))}</td>
-        <td class="msg" title="${esc(row.message)}">${esc(row.message || '')}</td>
+        <td class="msg">${esc(row.message || '')}</td>
         <td class="num">${num(row.files)}</td>
         <td class="num added">${added}</td>
         <td class="num deleted">${deleted}</td>
