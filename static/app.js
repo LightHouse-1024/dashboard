@@ -59,6 +59,100 @@ function localISO(date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+const FILTER_KEY = 'svn-dashboard.filters.v1';
+let filtersRestored = false;
+let filtersInitialized = false;
+let restoreReposAll = false;
+let filterSeq = 0;
+
+function saveFilters() {
+  try {
+    const visible = visibleRepos();
+    localStorage.setItem(FILTER_KEY, JSON.stringify({
+      provider: state.provider,
+      repos: [...state.repos],
+      reposAll: state.repos.size > 0 && state.repos.size === visible.length,
+      range: state.range,
+      month: state.month,
+      granularity: state.granularity,
+      author: state.author,
+      branch: state.branch,
+      dir: state.dir,
+      commitAuthor: state.commitAuthor,
+      customStart: state.customStart,
+      customEnd: state.customEnd,
+      heatmapYear: state.heatmapYear,
+    }));
+  } catch (error) {
+    /* 隐私模式或存储不可用时忽略 */
+  }
+}
+
+function restoreFilters() {
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(FILTER_KEY) || 'null');
+  } catch (error) {
+    saved = null;
+  }
+  if (!saved || typeof saved !== 'object') return;
+  if (['all', 'svn', 'github'].includes(saved.provider)) state.provider = saved.provider;
+  if (Array.isArray(saved.repos)) {
+    state.repos = new Set(saved.repos.filter((item) => typeof item === 'string'));
+  }
+  restoreReposAll = saved.reposAll === true;
+  const ranges = ['today', 'week', 'lastweek', 'month', 'lastmonth', '30d', '90d', 'year', 'all', 'custom'];
+  if (ranges.includes(saved.range)) state.range = saved.range;
+  if (['day', 'week', 'month'].includes(saved.granularity)) state.granularity = saved.granularity;
+  ['author', 'branch', 'dir', 'commitAuthor'].forEach((key) => {
+    if (typeof saved[key] === 'string') state[key] = saved[key];
+  });
+  if (typeof saved.month === 'string') state.month = saved.month;
+  if (typeof saved.customStart === 'string') state.customStart = saved.customStart;
+  if (typeof saved.customEnd === 'string') state.customEnd = saved.customEnd;
+  const year = Number(saved.heatmapYear);
+  if (Number.isFinite(year) && year > 0) state.heatmapYear = year;
+  filtersRestored = true;
+}
+
+function applyFilterUI() {
+  [...$('provider-segmented').children].forEach((item) => {
+    item.classList.toggle('active', item.dataset.provider === state.provider);
+  });
+  [...$('range-segmented').children].forEach((item) => {
+    item.classList.toggle('active', item.dataset.range === state.range);
+  });
+  const custom = $('custom-range');
+  custom.classList.toggle('hidden', state.range !== 'custom');
+  if (state.range === 'custom') {
+    if (!state.customStart) state.customStart = localISO(new Date(Date.now() - 29 * 86400000));
+    if (!state.customEnd) state.customEnd = localISO(new Date());
+    $('start-date').value = state.customStart;
+    $('end-date').value = state.customEnd;
+  }
+  $('month-select').value = state.month || '';
+  [...$('granularity-segmented').children].forEach((item) => {
+    item.classList.toggle('active', item.dataset.gran === state.granularity);
+  });
+  ['author', 'branch', 'dir'].forEach((key) => {
+    const select = $(`${key}-select`);
+    if ([...select.options].some((option) => option.value === state[key])) {
+      select.value = state[key];
+    } else {
+      select.value = 'all';
+      state[key] = 'all';
+    }
+  });
+  const commitSelect = $('commit-author-select');
+  if ([...commitSelect.options].some((option) => option.value === state.commitAuthor)) {
+    commitSelect.value = state.commitAuthor;
+  } else {
+    commitSelect.value = 'all';
+    state.commitAuthor = 'all';
+  }
+  updateRepoPickerLabel();
+}
+
 function buildParams(extra = {}) {
   const params = new URLSearchParams();
   if (state.repos.size) {
@@ -121,6 +215,7 @@ document.addEventListener('DOMContentLoaded', () => {
     Chart.register(emptyStatePlugin);
   }
   bindEvents();
+  restoreFilters();
   init();
 });
 
@@ -143,11 +238,23 @@ function showError(error) {
 }
 
 async function loadFilters() {
-  const data = await getJSON('/api/filters');
+  const token = ++filterSeq;
+  const params = new URLSearchParams();
+  if (state.repos.size) {
+    state.repos.forEach((name) => params.append('repo', name));
+  } else if (filtersInitialized || filtersRestored) {
+    params.append('repo', '__none__');
+  }
+  if (state.provider !== 'all') params.set('provider', state.provider);
+  const data = await getJSON('/api/filters', params);
+  if (token !== filterSeq) return;
   state.allRepos = data.repos || [];
   const visible = visibleRepos();
   const names = new Set(visible.map((repo) => repo.name));
-  if (state.repos.size === 0) {
+  if (restoreReposAll) {
+    state.repos = new Set(names);
+    restoreReposAll = false;
+  } else if (state.repos.size === 0 && !filtersRestored && !filtersInitialized) {
     state.repos = new Set(names);
   } else {
     state.repos = new Set([...state.repos].filter((name) => names.has(name)));
@@ -158,6 +265,18 @@ async function loadFilters() {
   fillSelect('branch-select', data.branches || [], '全部分支');
   fillSelect('dir-select', data.dirs || [], '全部目录');
   fillMonthSelect(data.months || []);
+  applyFilterUI();
+  filtersInitialized = true;
+}
+
+async function reloadFiltersAndData() {
+  try {
+    await loadFilters();
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  await loadAll();
 }
 
 function visibleRepos() {
@@ -221,7 +340,7 @@ function closeRepoPicker() {
 
 function scheduleRepoReload() {
   clearTimeout(state.repoReloadTimer);
-  state.repoReloadTimer = setTimeout(() => loadAll(), 250);
+  state.repoReloadTimer = setTimeout(() => reloadFiltersAndData(), 250);
 }
 
 function fillSelect(id, values, allLabel) {
@@ -284,7 +403,7 @@ function bindEvents() {
     $('dir-select').value = 'all';
     $('commit-author-select').value = 'all';
     renderRepoPicker();
-    loadAll();
+    reloadFiltersAndData();
   });
 
   $('repo-picker-btn').addEventListener('click', (event) => {
@@ -303,19 +422,20 @@ function bindEvents() {
     if (input.checked) state.repos.add(input.dataset.repo);
     else state.repos.delete(input.dataset.repo);
     updateRepoPickerLabel();
+    saveFilters();
     scheduleRepoReload();
   });
 
   $('repo-select-all').addEventListener('click', () => {
     visibleRepos().forEach((repo) => state.repos.add(repo.name));
     renderRepoPicker();
-    loadAll();
+    reloadFiltersAndData();
   });
 
   $('repo-clear').addEventListener('click', () => {
     state.repos.clear();
     renderRepoPicker();
-    loadAll();
+    reloadFiltersAndData();
   });
 
   $('repo-picker-close').addEventListener('click', closeRepoPicker);
@@ -502,6 +622,7 @@ function bindEvents() {
 /* ---------------- 加载数据 ---------------- */
 
 async function loadAll({ resetPage = true } = {}) {
+  saveFilters();
   if (resetPage) state.page = 1;
   const token = ++loadSeq;
   const [summary, trend, authors, branches, dirs, commits, heatmap] = await Promise.all([
@@ -526,6 +647,7 @@ async function loadAll({ resetPage = true } = {}) {
 }
 
 async function loadTrendOnly() {
+  saveFilters();
   const token = ++loadSeq;
   const data = await getJSON('/api/trend', buildParams({ granularity: state.granularity }));
   if (token !== loadSeq) return;
@@ -533,6 +655,7 @@ async function loadTrendOnly() {
 }
 
 async function loadCommitsOnly() {
+  saveFilters();
   const token = ++commitSeq;
   const data = await getJSON('/api/commits', commitParams());
   if (token !== commitSeq) return;
@@ -540,6 +663,7 @@ async function loadCommitsOnly() {
 }
 
 async function loadHeatmapOnly() {
+  saveFilters();
   const token = ++heatmapSeq;
   const data = await getJSON('/api/heatmap', heatmapParams());
   if (token !== heatmapSeq) return;

@@ -81,7 +81,7 @@ def resolve_range(preset: str, start_raw: str | None, end_raw: str | None, tz):
     return (start.isoformat() if start else None, end.isoformat() if end else None)
 
 
-def build_filters(tz):
+def build_filters(tz, scope_only=False):
     args = request.args
     conditions: list[str] = []
     params: list = []
@@ -95,6 +95,10 @@ def build_filters(tz):
     if provider in ("svn", "github"):
         conditions.append("r.provider = ?")
         params.append(provider)
+
+    if scope_only:
+        where = " AND ".join(conditions) if conditions else "1=1"
+        return where, params, {"preset": "all", "start": None, "end": None, "month": ""}
 
     author = (args.get("author") or "").strip()
     if author and author != "all":
@@ -1305,32 +1309,39 @@ def create_app() -> Flask:
 
     @app.get("/api/filters")
     def api_filters():
+        where, params, _ = build_filters(tz, scope_only=True)
         with closing(db.connect()) as conn:
             authors = [
                 row["author"]
                 for row in conn.execute(
-                    "SELECT DISTINCT author FROM revisions WHERE author IS NOT NULL ORDER BY author"
+                    "SELECT DISTINCT v.author " + BASE_JOIN
+                    + f" WHERE {where} AND v.author IS NOT NULL ORDER BY v.author",
+                    params,
                 )
             ]
             branches = [
                 row["branch"]
                 for row in conn.execute(
-                    "SELECT DISTINCT branch FROM revisions WHERE branch IS NOT NULL ORDER BY branch"
+                    "SELECT DISTINCT v.branch " + BASE_JOIN
+                    + f" WHERE {where} AND v.branch IS NOT NULL ORDER BY v.branch",
+                    params,
                 )
             ]
             dirs = [
                 row["top_dir"]
                 for row in conn.execute(
-                    "SELECT DISTINCT top_dir FROM revisions WHERE top_dir IS NOT NULL "
-                    "ORDER BY top_dir"
+                    "SELECT DISTINCT v.top_dir " + BASE_JOIN
+                    + f" WHERE {where} AND v.top_dir IS NOT NULL ORDER BY v.top_dir",
+                    params,
                 )
             ]
             months = [
                 row["month"]
                 for row in conn.execute(
-                    "SELECT DISTINCT substr(commit_date, 1, 7) AS month FROM revisions "
-                    "WHERE commit_date IS NOT NULL AND commit_date != '' "
-                    "ORDER BY month DESC"
+                    "SELECT DISTINCT substr(v.commit_date, 1, 7) AS month " + BASE_JOIN
+                    + f" WHERE {where} AND v.commit_date IS NOT NULL AND v.commit_date != '' "
+                    "ORDER BY month DESC",
+                    params,
                 )
             ]
         return jsonify(
