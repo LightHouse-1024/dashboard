@@ -109,6 +109,78 @@
     </div>
   </section>
 
+  <button type="button" class="ai-fab hidden" id="ai-fab" title="打开 AI 分析">AI</button>
+
+  <section class="ai-widget hidden" id="ai-panel">
+    <header class="ai-header">
+      <span class="ai-title">AI 分析</span>
+      <span class="ai-badge">个人 · 仅本机</span>
+      <span class="hint" id="ai-status-text"></span>
+      <span class="ai-header-actions">
+        <button type="button" class="ai-icon-btn" id="ai-config-toggle">配置</button>
+        <button type="button" class="ai-icon-btn ai-close-btn" id="ai-close" title="关闭">×</button>
+      </span>
+    </header>
+    <div class="ai-body">
+      <div class="ai-config hidden" id="ai-config">
+        <div class="ai-config-grid">
+          <label>AI 平台
+            <select id="ai-platform">
+              <option value="deepseek">DeepSeek</option>
+              <option value="openai">OpenAI</option>
+              <option value="moonshot">Kimi（Moonshot）</option>
+              <option value="zhipu">智谱 GLM</option>
+              <option value="qwen">通义千问</option>
+              <option value="custom">自定义接口</option>
+            </select>
+          </label>
+          <label>API Key
+            <input type="password" id="ai-api-key" placeholder="留空表示不修改" autocomplete="off">
+          </label>
+          <label>模型
+            <input type="text" id="ai-model" list="ai-model-options" placeholder="deepseek-chat" autocomplete="off">
+            <datalist id="ai-model-options"></datalist>
+          </label>
+          <label>最大输出 token
+            <input type="number" id="ai-max-tokens" min="256" max="4096" value="1500">
+          </label>
+          <label class="hidden" id="ai-base-url-field">接口地址
+            <input type="text" id="ai-base-url" placeholder="https://api.example.com/v1">
+          </label>
+          <label class="checkbox-field">
+            <input type="checkbox" id="ai-enabled"> 启用 AI
+          </label>
+        </div>
+        <div class="ai-config-actions">
+          <span class="hint" id="ai-config-hint">Key 只保存在本机 ai.local.json</span>
+          <button type="button" class="ghost-btn" id="ai-test">测试连接</button>
+          <button type="button" class="primary-btn" id="ai-save">保存配置</button>
+        </div>
+      </div>
+      <div class="ai-chat">
+        <div class="ai-presets" id="ai-presets">
+          <button type="button" class="ghost-btn" data-ai-preset="week">本周周报</button>
+          <button type="button" class="ghost-btn" data-ai-preset="risk">风险与异常</button>
+          <button type="button" class="ghost-btn" data-ai-preset="authors">作者工作量</button>
+          <button type="button" class="ghost-btn" data-ai-preset="dirs">目录活跃度</button>
+        </div>
+        <div class="ai-thread" id="ai-thread"></div>
+        <pre class="ai-preview hidden" id="ai-preview-box"></pre>
+      </div>
+    </div>
+    <div class="ai-composer">
+      <textarea id="ai-prompt" rows="2" placeholder="输入分析指令，或继续追问，例如：把工作计划部分改得更简洁"></textarea>
+      <div class="ai-actions">
+        <label class="checkbox-field">
+          <input type="checkbox" id="ai-include-messages"> 包含提交说明
+        </label>
+        <button type="button" class="ghost-btn" id="ai-preview">预览数据</button>
+        <button type="button" class="primary-btn" id="ai-run">发送</button>
+      </div>
+      <span class="hint" id="ai-hint">支持多轮追问，AI 回复按 Markdown 渲染，点「编辑」可改原文</span>
+    </div>
+  </section>
+
   <section class="kpis">
     <div class="panel kpi">
       <span class="kpi-label">提交次数</span>

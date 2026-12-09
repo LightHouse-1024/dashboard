@@ -1,5 +1,7 @@
 # 本地配置（含仓库地址、工作副本路径等）
 config.yml
+ai.local.json
+ai.local.tmp
 
 # 采集数据
 data/

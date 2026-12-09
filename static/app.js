@@ -34,6 +34,7 @@ let loadSeq = 0;
 let commitSeq = 0;
 let heatmapSeq = 0;
 let lastHeatmapData = null;
+let lastAiData = null;
 let heatmapResizeTimer = null;
 let searchTimer = null;
 
@@ -181,6 +182,34 @@ async function getJSON(url, params) {
   return response.json();
 }
 
+async function postJSON(url, payload, { timeout = 60000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload || {}),
+      signal: controller.signal,
+    });
+    let data = null;
+    try {
+      data = await response.json();
+    } catch (error) {
+      data = null;
+    }
+    if (!response.ok) {
+      throw new Error((data && data.error) || `请求失败（${response.status}）`);
+    }
+    return data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw new Error('请求超时');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function commitParams() {
   const params = buildParams();
   params.delete('author');
@@ -226,6 +255,7 @@ async function init() {
   } catch (error) {
     showError(error);
   }
+  loadAiStatus();
   pollStatus();
   setInterval(pollStatus, 5000);
 }
@@ -381,6 +411,472 @@ function fillMonthSelect(months) {
     select.value = '';
     state.month = '';
   }
+}
+
+/* ---------------- 个人 AI 分析 ---------------- */
+
+const AI_PRESETS = {
+  week: '请基于当前筛选范围的数据生成一份研发周报：先总结整体情况，再列出主要工作、关键指标、风险和建议。',
+  risk: '请分析当前数据中的异常和风险，例如提交集中在少数人、目录活跃度失衡、增删行异常等，并给出建议。',
+  authors: '请对比作者工作量，指出负载是否均衡、是否存在集中风险，并给出建议。',
+  dirs: '请分析目录/模块活跃度，指出热点模块和长期不活跃模块，并给出建议。',
+};
+
+/* 常用平台预设：选择平台后自动带出接口地址和候选模型 */
+const AI_PLATFORMS = {
+  deepseek: {
+    baseUrl: 'https://api.deepseek.com/v1',
+    models: ['deepseek-chat', 'deepseek-reasoner'],
+  },
+  openai: {
+    baseUrl: 'https://api.openai.com/v1',
+    models: ['gpt-4o-mini', 'gpt-4o', 'gpt-4.1-mini'],
+  },
+  moonshot: {
+    baseUrl: 'https://api.moonshot.cn/v1',
+    models: ['kimi-latest', 'moonshot-v1-32k', 'moonshot-v1-8k'],
+  },
+  zhipu: {
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    models: ['glm-4-plus', 'glm-4-flash', 'glm-4-air'],
+  },
+  qwen: {
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    models: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
+  },
+  custom: { baseUrl: '', models: [] },
+};
+
+function matchAiPlatform(baseUrl) {
+  const url = (baseUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  if (!url) return 'deepseek';
+  const hit = Object.entries(AI_PLATFORMS).find(
+    ([key, item]) => key !== 'custom'
+      && item.baseUrl.replace(/\/+$/, '').toLowerCase() === url,
+  );
+  return hit ? hit[0] : 'custom';
+}
+
+function applyAiPlatform(platform, { fillModel = true } = {}) {
+  const config = AI_PLATFORMS[platform] || AI_PLATFORMS.custom;
+  $('ai-platform').value = platform;
+  if (platform !== 'custom') $('ai-base-url').value = config.baseUrl;
+  $('ai-base-url-field').classList.toggle('hidden', platform !== 'custom');
+  $('ai-model-options').innerHTML = config.models
+    .map((name) => `<option value="${name}"></option>`)
+    .join('');
+  $('ai-model').placeholder = config.models[0] || '模型名称';
+  if (fillModel) $('ai-model').value = config.models[0] || '';
+}
+
+
+function openAiWidget(open = true) {
+  $('ai-panel').classList.toggle('hidden', !open);
+  if (!open) return;
+  const thread = $('ai-thread');
+  thread.scrollTop = thread.scrollHeight;
+}
+
+async function loadAiStatus(openConfig = false) {
+  try {
+    const data = await getJSON('/api/ai/status');
+    $('ai-fab').classList.remove('hidden');
+    $('ai-base-url').value = data.base_url || '';
+    $('ai-model').value = data.model || '';
+    applyAiPlatform(matchAiPlatform(data.base_url), { fillModel: !data.model });
+    $('ai-enabled').checked = !!data.enabled;
+    $('ai-max-tokens').value = data.max_tokens || 1500;
+    $('ai-api-key').value = '';
+    $('ai-api-key').placeholder = data.key_masked
+      ? `已保存 ${data.key_masked}，留空不修改`
+      : '填写 API Key';
+    $('ai-status-text').textContent = data.configured
+      ? (data.enabled ? `已启用 · ${data.model}` : '已配置，未启用')
+      : '未配置';
+    $('ai-config-hint').textContent = data.configured
+      ? 'Key 已保存，留空表示不修改'
+      : 'Key 只保存在本机 ai.local.json';
+    const showConfig = openConfig || !data.configured;
+    $('ai-config').classList.toggle('hidden', !showConfig);
+    if (!data.configured) openAiWidget(true);
+  } catch (error) {
+    $('ai-fab').classList.add('hidden');
+    $('ai-panel').classList.add('hidden');
+  }
+}
+
+function buildAiSnapshot(includeMessages) {
+  if (!lastAiData) return null;
+  const summary = lastAiData.summary || {};
+  const trend = lastAiData.trend || {};
+  const authors = lastAiData.authors || {};
+  const branches = lastAiData.branches || {};
+  const dirs = lastAiData.dirs || {};
+  const commits = lastAiData.commits || {};
+  return {
+    generated_at: new Date().toISOString(),
+    filters: {
+      repos: [...state.repos],
+      provider: state.provider,
+      range: state.range,
+      month: state.month,
+      author: state.author,
+      branch: state.branch,
+      dir: state.dir,
+      granularity: state.granularity,
+      start: state.customStart,
+      end: state.customEnd,
+    },
+    summary: summary.summary || null,
+    range: summary.range || null,
+    trend: (trend.items || []).slice(-120),
+    authors: (authors.items || []).slice(0, 20).map((item) => ({
+      author: item.author,
+      commits: item.commits,
+      added: item.added,
+      deleted: item.deleted,
+      total: item.total,
+      files: item.files,
+      active_days: item.active_days,
+      last_date: item.last_date,
+    })),
+    branches: (branches.items || []).slice(0, 20),
+    dirs: (dirs.items || []).slice(0, 20),
+    commits: (commits.items || []).slice(0, 30).map((item) => {
+      const row = {
+        repo: item.repo,
+        rev: item.rev,
+        author: item.author,
+        date: item.date,
+        branch: item.branch,
+        dir: item.top_dir,
+        files: item.files,
+        added: item.added,
+        deleted: item.deleted,
+      };
+      if (includeMessages) row.message = String(item.message || '').slice(0, 300);
+      return row;
+    }),
+  };
+}
+
+/* 对话消息：assistant 支持 Markdown 渲染与原文编辑 */
+let aiMessages = [];
+
+function renderInlineMarkdown(text) {
+  const codes = [];
+  let html = esc(text).replace(/`([^`]+)`/g, (match, code) => {
+    codes.push(`<code>${code}</code>`);
+    return `\u0000${codes.length - 1}\u0000`;
+  });
+  html = html
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/~~([^~]+)~~/g, '<del>$1</del>')
+    .replace(/(^|[\s（(])\*([^*\n]+)\*(?=[\s）).,。，；：！？]|$)/g, '$1<em>$2</em>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>');
+  return html.replace(/\u0000(\d+)\u0000/g, (match, index) => codes[Number(index)]);
+}
+
+/* 轻量 Markdown 渲染：先转义再生成标签，避免 HTML 注入 */
+function renderMarkdown(source) {
+  const lines = String(source || '').replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let paragraph = [];
+  let listOpen = false;
+  let inCode = false;
+  let codeLines = [];
+
+  const closeParagraph = () => {
+    if (!paragraph.length) return;
+    out.push(`<p>${paragraph.map(renderInlineMarkdown).join('<br>')}</p>`);
+    paragraph = [];
+  };
+  const closeList = () => {
+    if (!listOpen) return;
+    out.push('</div>');
+    listOpen = false;
+  };
+  const closeBlocks = () => { closeParagraph(); closeList(); };
+  const splitRow = (row) => row
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim());
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const raw = lines[i];
+    const line = raw.replace(/\t/g, '  ');
+    if (/^```/.test(line.trim())) {
+      closeBlocks();
+      if (inCode) {
+        out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+        codeLines = [];
+        inCode = false;
+      } else {
+        inCode = true;
+      }
+      continue;
+    }
+    if (inCode) { codeLines.push(raw); continue; }
+    if (!line.trim()) { closeBlocks(); continue; }
+
+    const heading = line.match(/^(#{1,6})\s+(.*)$/);
+    if (heading) {
+      closeBlocks();
+      const level = heading[1].length;
+      out.push(`<h${level}>${renderInlineMarkdown(heading[2])}</h${level}>`);
+      continue;
+    }
+
+    if (/^\s*([-*_])\s*(?:\1\s*){2,}$/.test(line)) {
+      closeBlocks();
+      out.push('<hr>');
+      continue;
+    }
+
+    if (
+      /^\s*\|.*\|\s*$/.test(line)
+      && i + 1 < lines.length
+      && /^\s*\|[\s:|-]+\|\s*$/.test(lines[i + 1])
+    ) {
+      closeBlocks();
+      const headers = splitRow(line);
+      const bodyRows = [];
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+        bodyRows.push(splitRow(lines[i]));
+        i += 1;
+      }
+      i -= 1;
+      const headHtml = headers
+        .map((cell) => `<th>${renderInlineMarkdown(cell)}</th>`)
+        .join('');
+      const bodyHtml = bodyRows
+        .map((cells) => `<tr>${cells.map((cell) => `<td>${renderInlineMarkdown(cell)}</td>`).join('')}</tr>`)
+        .join('');
+      out.push(`<table class="ai-md-table"><thead><tr>${headHtml}</tr></thead><tbody>${bodyHtml}</tbody></table>`);
+      continue;
+    }
+
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      closeBlocks();
+      out.push(`<blockquote>${renderInlineMarkdown(quote[1])}</blockquote>`);
+      continue;
+    }
+
+    const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      closeParagraph();
+      if (!listOpen) {
+        out.push('<div class="ai-md-list">');
+        listOpen = true;
+      }
+      const level = Math.min(4, Math.floor(item[1].length / 2));
+      const marker = /^\d/.test(item[2]) ? item[2] : '•';
+      out.push(
+        `<div class="ai-md-item" style="padding-left:${level * 16}px">`
+        + `<span class="ai-md-marker">${marker}</span>${renderInlineMarkdown(item[3])}</div>`,
+      );
+      continue;
+    }
+
+    closeList();
+    paragraph.push(line.trim());
+  }
+  if (inCode) out.push(`<pre><code>${esc(codeLines.join('\n'))}</code></pre>`);
+  closeBlocks();
+  return out.join('');
+}
+
+async function copyAiText(text, button) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = '已复制';
+  } catch (error) {
+    button.textContent = '复制失败';
+  }
+  setTimeout(() => { button.textContent = '复制'; }, 1500);
+}
+
+function createAiButton(text, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'ai-copy';
+  button.textContent = text;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function renderAiThread() {
+  const thread = $('ai-thread');
+  thread.innerHTML = '';
+  aiMessages.forEach((msg) => {
+    const row = document.createElement('div');
+    row.className = `ai-msg ai-msg-${msg.role}`;
+    if (msg.error) row.classList.add('ai-msg-error');
+    const bubble = document.createElement('div');
+    bubble.className = 'ai-bubble';
+    if (msg.pending) {
+      bubble.classList.add('ai-pending');
+      bubble.textContent = '分析中…';
+      row.append(bubble);
+      thread.append(row);
+      return;
+    }
+    if (msg.role === 'assistant' && !msg.error) {
+      const foot = document.createElement('div');
+      foot.className = 'ai-msg-foot';
+      if (msg.editing) {
+        bubble.classList.add('ai-editing');
+        const editor = document.createElement('textarea');
+        editor.className = 'ai-edit-input';
+        editor.value = msg.draft ?? msg.content;
+        editor.rows = Math.min(24, Math.max(6, editor.value.split('\n').length + 1));
+        editor.addEventListener('input', () => { msg.draft = editor.value; });
+        bubble.append(editor);
+        foot.append(
+          createAiButton('保存', () => {
+            msg.content = (msg.draft ?? msg.content).trim();
+            msg.editing = false;
+            msg.draft = null;
+            renderAiThread();
+          }),
+          createAiButton('取消', () => {
+            msg.editing = false;
+            msg.draft = null;
+            renderAiThread();
+          }),
+        );
+      } else {
+        bubble.classList.add('markdown');
+        bubble.innerHTML = renderMarkdown(msg.content);
+        foot.append(
+          createAiButton('编辑', () => {
+            msg.editing = true;
+            msg.draft = msg.content;
+            renderAiThread();
+          }),
+          createAiButton('复制', (event) => copyAiText(msg.content, event.currentTarget)),
+        );
+      }
+      row.append(bubble, foot);
+    } else {
+      bubble.textContent = msg.content || '';
+      row.append(bubble);
+    }
+    thread.append(row);
+  });
+  thread.scrollTop = thread.scrollHeight;
+}
+
+async function saveAiConfig({ silent = false } = {}) {
+  const button = $('ai-save');
+  if (!silent) {
+    button.disabled = true;
+    button.textContent = '保存中…';
+  }
+  try {
+    await postJSON('/api/ai/settings', {
+      enabled: $('ai-enabled').checked,
+      base_url: $('ai-base-url').value.trim(),
+      model: $('ai-model').value.trim(),
+      api_key: $('ai-api-key').value,
+      max_tokens: Number($('ai-max-tokens').value) || 1500,
+    });
+    $('ai-config-hint').textContent = '配置已保存';
+    await loadAiStatus(false);
+    return true;
+  } catch (error) {
+    $('ai-config-hint').textContent = error.message;
+    return false;
+  } finally {
+    if (!silent) {
+      button.disabled = false;
+      button.textContent = '保存配置';
+    }
+  }
+}
+
+async function testAi() {
+  if (!$('ai-enabled').checked) {
+    $('ai-config-hint').textContent = '请先勾选「启用 AI」并填写配置';
+    return;
+  }
+  const saved = await saveAiConfig({ silent: true });
+  if (!saved) return;
+  $('ai-config').classList.remove('hidden');
+  openAiWidget(true);
+  const button = $('ai-test');
+  button.disabled = true;
+  button.textContent = '测试中…';
+  try {
+    const data = await postJSON('/api/ai/test', {}, { timeout: 90000 });
+    $('ai-config-hint').textContent = `连接正常：${data.answer}`;
+  } catch (error) {
+    $('ai-config-hint').textContent = error.message;
+  } finally {
+    button.disabled = false;
+    button.textContent = '测试连接';
+  }
+}
+
+async function runAi() {
+  const prompt = $('ai-prompt').value.trim();
+  if (!prompt) {
+    $('ai-hint').textContent = '请输入分析指令';
+    $('ai-prompt').focus();
+    return;
+  }
+  const snapshot = buildAiSnapshot($('ai-include-messages').checked);
+  if (!snapshot) {
+    $('ai-hint').textContent = '统计数据还在加载，请稍后再试';
+    return;
+  }
+  const history = aiMessages
+    .filter((msg) => !msg.pending && !msg.error && msg.content)
+    .map(({ role, content }) => ({ role, content }));
+  const pending = { role: 'assistant', content: '', pending: true };
+  aiMessages.push({ role: 'user', content: prompt }, pending);
+  $('ai-prompt').value = '';
+  renderAiThread();
+  const button = $('ai-run');
+  button.disabled = true;
+  button.textContent = '发送中…';
+  $('ai-hint').textContent = '正在请求 AI…';
+  openAiWidget(true);
+  try {
+    const data = await postJSON(
+      '/api/ai/analyze',
+      { prompt, snapshot, history },
+      { timeout: 180000 },
+    );
+    pending.pending = false;
+    pending.content = data.answer || '';
+    $('ai-hint').textContent = data.model ? `模型：${data.model}` : '分析完成';
+  } catch (error) {
+    pending.pending = false;
+    pending.error = true;
+    pending.content = error.message;
+    $('ai-hint').textContent = '分析失败';
+  } finally {
+    button.disabled = false;
+    button.textContent = '发送';
+    renderAiThread();
+  }
+}
+
+function previewAiData() {
+  const snapshot = buildAiSnapshot($('ai-include-messages').checked);
+  if (!snapshot) {
+    $('ai-hint').textContent = '统计数据还在加载，请稍后再试';
+    return;
+  }
+  const text = JSON.stringify(snapshot, null, 2);
+  $('ai-preview-box').textContent = text;
+  $('ai-preview-box').classList.remove('hidden');
+  $('ai-hint').textContent = `预览约 ${text.length} 字符，确认后点击发送`;
 }
 
 /* ---------------- 事件绑定 ---------------- */
@@ -554,6 +1050,31 @@ function bindEvents() {
 
   $('export-authors').addEventListener('click', exportAuthors);
   $('export-commits').addEventListener('click', exportCommits);
+
+  $('ai-save').addEventListener('click', () => saveAiConfig());
+  $('ai-test').addEventListener('click', testAi);
+  $('ai-run').addEventListener('click', runAi);
+  $('ai-preview').addEventListener('click', previewAiData);
+  $('ai-platform').addEventListener('change', () => {
+    applyAiPlatform($('ai-platform').value);
+  });
+  $('ai-fab').addEventListener('click', () => {
+    openAiWidget($('ai-panel').classList.contains('hidden'));
+  });
+  $('ai-close').addEventListener('click', () => openAiWidget(false));
+  $('ai-config-toggle').addEventListener('click', () => {
+    $('ai-config').classList.toggle('hidden');
+    openAiWidget(true);
+    if (!$('ai-config').classList.contains('hidden')) $('ai-platform').focus();
+  });
+  $('ai-presets').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-ai-preset]');
+    if (!button) return;
+    const prompt = AI_PRESETS[button.dataset.aiPreset];
+    if (!prompt) return;
+    $('ai-prompt').value = prompt;
+    $('ai-prompt').focus();
+  });
   $('author-body').addEventListener('click', (event) => {
     const button = event.target.closest('button[data-export-author]');
     if (!button) return;
@@ -636,6 +1157,7 @@ async function loadAll({ resetPage = true } = {}) {
   ]);
   if (token !== loadSeq) return;
   lastDataAt = Date.now();
+  lastAiData = { summary, trend, authors, branches, dirs, commits };
   renderSummary(summary);
   renderTrend(trend);
   renderAuthors(authors);
@@ -651,6 +1173,7 @@ async function loadTrendOnly() {
   const token = ++loadSeq;
   const data = await getJSON('/api/trend', buildParams({ granularity: state.granularity }));
   if (token !== loadSeq) return;
+  if (lastAiData) lastAiData.trend = data;
   renderTrend(data);
 }
 
@@ -659,6 +1182,7 @@ async function loadCommitsOnly() {
   const token = ++commitSeq;
   const data = await getJSON('/api/commits', commitParams());
   if (token !== commitSeq) return;
+  if (lastAiData) lastAiData.commits = data;
   renderCommits(data);
 }
 

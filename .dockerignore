@@ -1,5 +1,6 @@
 data/
 config.yml
+ai.local.json
 subversion-auth/
 __pycache__/
 *.pyc

@@ -28,6 +28,13 @@ from collector import (
     make_timezone,
 )
 from textutil import repair_mojibake
+from ai_personal import (
+    AIError,
+    chat_completion,
+    load_ai_settings,
+    save_ai_settings,
+    settings_for_client,
+)
 
 BASE_JOIN = "FROM revisions v JOIN repositories r ON r.id = v.repo_id"
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -79,6 +86,14 @@ def resolve_range(preset: str, start_raw: str | None, end_raw: str | None, tz):
         start = None
         end = None
     return (start.isoformat() if start else None, end.isoformat() if end else None)
+
+
+def _is_local_request() -> bool:
+    """个人 AI 功能只允许本机访问，代理转发时以真实来源为准。"""
+    forwarded = (request.headers.get("X-Forwarded-For") or "").split(",")[0].strip()
+    real_ip = (request.headers.get("X-Real-IP") or "").strip()
+    addr = forwarded or real_ip or (request.remote_addr or "")
+    return addr in ("127.0.0.1", "::1")
 
 
 def build_filters(tz, scope_only=False):
@@ -1353,6 +1368,85 @@ def create_app() -> Flask:
                 "months": months,
             }
         )
+
+    @app.get("/api/ai/status")
+    def api_ai_status():
+        if not _is_local_request():
+            return jsonify({"error": "未找到"}), 404
+        return jsonify(settings_for_client(load_ai_settings()))
+
+    @app.post("/api/ai/settings")
+    def api_ai_settings():
+        if not _is_local_request():
+            return jsonify({"error": "未找到"}), 404
+        payload = request.get_json(silent=True) or {}
+        try:
+            settings = save_ai_settings(payload)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        return jsonify(settings_for_client(settings))
+
+    @app.post("/api/ai/test")
+    def api_ai_test():
+        if not _is_local_request():
+            return jsonify({"error": "未找到"}), 404
+        settings = load_ai_settings()
+        try:
+            answer = chat_completion(
+                settings,
+                [{"role": "user", "content": "请只回复：连接正常"}],
+                max_tokens=64,
+            )
+        except AIError as exc:
+            return jsonify({"error": str(exc)}), 502
+        return jsonify({"answer": answer})
+
+    @app.post("/api/ai/analyze")
+    def api_ai_analyze():
+        if not _is_local_request():
+            return jsonify({"error": "未找到"}), 404
+        payload = request.get_json(silent=True) or {}
+        prompt = str(payload.get("prompt") or "").strip()
+        snapshot = payload.get("snapshot")
+        if not prompt:
+            return jsonify({"error": "请输入分析指令"}), 400
+        if len(prompt) > 4000:
+            return jsonify({"error": "指令过长，请控制在 4000 字以内"}), 400
+        if not isinstance(snapshot, (dict, list)):
+            return jsonify({"error": "缺少统计数据"}), 400
+        context = json.dumps(snapshot, ensure_ascii=False)
+        if len(context) > 120000:
+            context = context[:120000] + "..."
+        history_raw = payload.get("history")
+        history: list[dict] = []
+        if isinstance(history_raw, list):
+            for item in history_raw[-20:]:
+                if not isinstance(item, dict):
+                    continue
+                role = item.get("role")
+                content = str(item.get("content") or "").strip()
+                if role in ("user", "assistant") and content:
+                    history.append({"role": role, "content": content[:8000]})
+        settings = load_ai_settings()
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "你是研发效能分析助手。只根据用户提供的 JSON 数据回答，"
+                    "不要编造数据中不存在的信息；使用中文，先给结论，再列依据，"
+                    "引用具体数字；数据不足时明确说明。"
+                    "当用户要求修改此前回答时，直接输出修改后的完整内容。"
+                ),
+            },
+            {"role": "user", "content": f"SVN 统计数据（JSON）：\n{context}"},
+        ]
+        messages.extend(history)
+        messages.append({"role": "user", "content": f"分析指令：{prompt}"})
+        try:
+            answer = chat_completion(settings, messages)
+        except AIError as exc:
+            return jsonify({"error": str(exc)}), 502
+        return jsonify({"answer": answer, "model": settings.get("model", "")})
 
     @app.get("/api/fs/list")
     def api_fs_list():
